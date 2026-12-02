@@ -27,8 +27,10 @@ import {
   Filter,
   Briefcase,
   Calculator,
+  Download,
 } from 'lucide-react';
 import { API_BASE_URL } from '../config/api';
+import { exportToExcelCsv } from '../utils/exportCsv';
 
 export const ROLE_DISPLAY_MAP: Record<
   string,
@@ -980,7 +982,7 @@ export const DashboardScreen: React.FC = () => {
             </div>
           </div>
           <div className="mt-4 pt-3 border-t border-slate-100 flex justify-between text-[11px] text-slate-500">
-            <span>Thưởng HV Mới (NEW_STUDENT_BONUS):</span>
+            <span>Định mức thưởng Học Viên Mới:</span>
             <strong className="text-amber-700 font-semibold">200.000 đ/bé</strong>
           </div>
         </div>
@@ -1017,6 +1019,29 @@ export const DashboardScreen: React.FC = () => {
                 >
                   <Sliders className="w-3.5 h-3.5" />
                   <span>Chỉnh Sửa Từng Nhân Sự</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const headers = ['Họ Tên', 'Vai Trò', 'Chi Nhánh', 'Chỉ Tiêu Doanh Số', 'Thực Thu', '% Đạt DS', 'Chỉ Tiêu Bé Mới', 'Đã Tuyển', '% Đạt Bé Mới', '% Tổng Đạt'];
+                    const rows = (metrics.staffLeaderboard || []).map((st: any) => [
+                      st.fullName,
+                      ROLE_DISPLAY_MAP[st.role]?.shortLabel || st.role,
+                      st.branchName || '',
+                      Number(st.targetRevenue),
+                      Number(st.actualRevenue),
+                      `${st.revenueRate}%`,
+                      st.targetNewStudents,
+                      st.actualNewStudents,
+                      `${st.newStudentsRate}%`,
+                      `${st.overallRate}%`,
+                    ]);
+                    exportToExcelCsv(`Bao_Cao_Chi_Tieu_Nhan_Su_${selectedDate}.csv`, headers, rows);
+                  }}
+                  className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Xuất Excel</span>
                 </button>
               </div>
             )}
@@ -1100,10 +1125,10 @@ export const DashboardScreen: React.FC = () => {
 
                       <td className="py-3 px-3">
                         <div className="font-medium text-slate-700">{st.branchName || 'Trung tâm'}</div>
-                        <span className={`inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded mt-0.5 ${
-                          st.role === 'TEACHER' ? 'bg-blue-50 text-blue-700' : 'bg-purple-50 text-purple-700'
+                        <span className={`inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded mt-0.5 border ${
+                          ROLE_DISPLAY_MAP[st.role]?.badgeClass || 'bg-slate-100 text-slate-700 border-slate-200'
                         }`}>
-                          {st.role === 'TEACHER' ? 'Giáo Viên' : st.role === 'BRANCH_MANAGER' ? 'Quản Lý Cơ Sở' : st.role}
+                          {ROLE_DISPLAY_MAP[st.role]?.shortLabel || st.role}
                         </span>
                       </td>
 

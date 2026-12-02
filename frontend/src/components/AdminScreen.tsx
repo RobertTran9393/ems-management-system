@@ -198,8 +198,21 @@ export function AdminScreen() {
   } = useBranding();
 
   const [activeSubTab, setActiveSubTab] = useState<
-    'OVERVIEW' | 'USERS' | 'BRANCHES' | 'COURSES' | 'PRODUCTS' | 'CONFIGS' | 'BRANDING' | 'PERMISSIONS'
+    'OVERVIEW' | 'USERS' | 'BRANCHES' | 'COURSES' | 'PRODUCTS' | 'CONFIGS' | 'BRANDING' | 'PERMISSIONS' | 'AUDIT'
   >('OVERVIEW');
+  const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [loadingAudit, setLoadingAudit] = useState(false);
+
+  const fetchAuditLogs = async () => {
+    try {
+      setLoadingAudit(true);
+      const res = await fetch(`${API_BASE_URL}/api/core/audit-logs`);
+      const data = await res.json();
+      if (data.success) setAuditLogs(data.data || []);
+    } catch {} finally {
+      setLoadingAudit(false);
+    }
+  };
   const [stats, setStats] = useState<any>(null);
   const [users, setUsers] = useState<any[]>([]);
   const [branches, setBranches] = useState<any[]>([]);
@@ -1055,8 +1068,8 @@ export function AdminScreen() {
         </div>
       )}
 
-      {/* Admin Subtabs */}
-      <div className="flex gap-2 border-b border-slate-200 pb-3 mb-6 overflow-x-auto scrollbar-none">
+      {/* Admin Subtabs - flex-wrap ensures all tabs are visible on laptop screens */}
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3 mb-6">
         <button
           onClick={() => setActiveSubTab('OVERVIEW')}
           className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
@@ -1158,7 +1171,69 @@ export function AdminScreen() {
           <Shield className="w-3.5 h-3.5" />
           <span>Bảng Phân Quyền Ma Trận</span>
         </button>
+
+        <button
+          onClick={() => {
+            setActiveSubTab('AUDIT');
+            fetchAuditLogs();
+          }}
+          className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
+            activeSubTab === 'AUDIT'
+              ? 'bg-indigo-600 text-white shadow'
+              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+          }`}
+        >
+          <Database className="w-3.5 h-3.5" />
+          <span>Nhật Ký Hệ Thống (Audit Log)</span>
+        </button>
       </div>
+
+      {/* Subtab Audit Logs */}
+      {activeSubTab === 'AUDIT' && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+          <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-bold text-slate-800">Nhật Ký Thao Tác Quan Trọng (Audit Log)</h2>
+              <p className="text-xs text-slate-500">Tự động lưu vết duyệt chứng từ, phê duyệt/chi lương, xóa phiếu quỹ và đổi mật khẩu</p>
+            </div>
+            <button onClick={fetchAuditLogs} className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 cursor-pointer">
+              Làm mới
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 text-slate-600 border-b font-bold uppercase text-[11px]">
+                <tr>
+                  <th className="p-3">Thời Gian</th>
+                  <th className="p-3">Hành Động</th>
+                  <th className="p-3">Đối Tượng</th>
+                  <th className="p-3">ID Bản Ghi</th>
+                  <th className="p-3">Chi Tiết Dữ Liệu</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {loadingAudit ? (
+                  <tr><td colSpan={5} className="p-6 text-center text-slate-400">Đang tải nhật ký...</td></tr>
+                ) : auditLogs.length === 0 ? (
+                  <tr><td colSpan={5} className="p-6 text-center text-slate-400">Chưa có bản ghi nhật ký nào.</td></tr>
+                ) : (
+                  auditLogs.map((log) => (
+                    <tr key={log.id} className="hover:bg-slate-50">
+                      <td className="p-3 whitespace-nowrap text-slate-500">{new Date(log.createdAt).toLocaleString('vi-VN')}</td>
+                      <td className="p-3 font-bold text-indigo-700">{log.action}</td>
+                      <td className="p-3 font-semibold text-slate-700">{log.entity}</td>
+                      <td className="p-3 font-mono text-slate-500">{String(log.entityId).slice(0, 12)}</td>
+                      <td className="p-3 font-mono text-[11px] text-slate-600 max-w-md truncate">
+                        {JSON.stringify(log.newData || log.oldData || {})}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Subtab 1: Overview */}
       {activeSubTab === 'OVERVIEW' && (

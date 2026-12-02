@@ -14,15 +14,18 @@ import {
   CreditCard,
   Printer,
   Sparkles,
+  Download,
+  Layers,
 } from 'lucide-react';
 import { PrintableFundVoucherModal, type FundVoucherData } from './PrintableFundVoucherModal';
+import { exportToExcelCsv } from '../utils/exportCsv';
 
 export const PayrollScreen: React.FC = () => {
   const [payrolls, setPayrolls] = useState<any[]>([]);
   const [selectedPayrollId, setSelectedPayrollId] = useState<string>('');
   const [selectedPayroll, setSelectedPayroll] = useState<any>(null);
-  const [month, setMonth] = useState<number>(10);
-  const [year, setYear] = useState<number>(2026);
+  const [month, setMonth] = useState<number>(() => new Date().getMonth() + 1);
+  const [year, setYear] = useState<number>(() => new Date().getFullYear());
 
   // New allowance state
   const [showAddAllowance, setShowAddAllowance] = useState(false);
@@ -83,6 +86,61 @@ export const PayrollScreen: React.FC = () => {
     } catch (e: any) {
       setMessage({ type: 'error', text: e.message });
     }
+  };
+
+  const handleBatchDisburse = async () => {
+    const unpaid = payrolls.filter((p) => p.status !== 'PAID');
+    if (unpaid.length === 0) {
+      setMessage({ type: 'error', text: 'Tất cả bảng lương trong kỳ này đã được chi trả!' });
+      return;
+    }
+    const methodInput = window.confirm(
+      `Xác nhận CHI LƯƠNG HÀNG LOẠT cho ${unpaid.length} nhân sự chưa chi trả (Tổng: ${unpaid.reduce((s, p) => s + Number(p.netSalary), 0).toLocaleString('vi-VN')} đ) qua CHUYỂN KHOẢN NGÂN HÀNG?\n\n(Bấm OK để chi Chuyển khoản, Hủy để dừng)`
+    );
+    if (!methodInput) return;
+
+    try {
+      const savedUser = localStorage.getItem('ems_user');
+      const uName = savedUser ? JSON.parse(savedUser)?.fullName : 'Kế toán trưởng';
+      const res = await fetch(`${API_BASE_URL}/api/payroll/disburse-batch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          payrollIds: unpaid.map((p) => p.id),
+          paymentMethod: 'BANK_TRANSFER',
+          cashierName: uName,
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setMessage({ type: 'success', text: data.message });
+        fetchPayrolls();
+      } else {
+        setMessage({ type: 'error', text: data.message });
+      }
+    } catch (e: any) {
+      setMessage({ type: 'error', text: e.message });
+    }
+  };
+
+  const handleExportPayrollExcel = () => {
+    const headers = ['Họ Tên', 'Vai Trò', 'Chi Nhánh', 'Hợp Đồng', 'Giờ Dạy', 'Giờ Hành Chính', 'Lương Giờ Công', 'Thưởng HV Mới', 'Thưởng Lên Cấp', 'Phụ Cấp', 'Khấu Trừ / Tạm Ứng', 'Thực Lĩnh (VNĐ)', 'Trạng Thái'];
+    const rows = payrolls.map((p) => [
+      p.user?.fullName || '',
+      p.user?.role || '',
+      p.user?.branch?.name || '',
+      p.contractTypeSnapshot,
+      Number(p.totalTeachingHours),
+      Number(p.totalAdminHours),
+      Number(p.workingSalaryAmount),
+      Number(p.newStudentBonusAmount),
+      Number(p.onTimeLevelupBonusAmount),
+      Number(p.totalOptionalAllowances),
+      Number(p.totalDeductions),
+      Number(p.netSalary),
+      p.status === 'PAID' ? 'Đã chi lương' : p.status === 'APPROVED' ? 'Đã duyệt' : 'Bản nháp',
+    ]);
+    exportToExcelCsv(`Bang_Luong_Thang_${month}_${year}.csv`, headers, rows);
   };
 
   const handleSelectPayroll = (p: any) => {
@@ -274,11 +332,29 @@ export const PayrollScreen: React.FC = () => {
           </div>
           <button
             onClick={handleCalculatePayroll}
-            className="flex items-center gap-1.5 bg-blue-600 text-white font-semibold text-xs px-3.5 py-2 rounded-lg hover:bg-blue-700 shadow"
+            className="flex items-center gap-1.5 bg-blue-600 text-white font-semibold text-xs px-3.5 py-2 rounded-lg hover:bg-blue-700 shadow cursor-pointer"
           >
             <Calculator className="w-4 h-4" />
             Chạy Tính Lương Tự Động
           </button>
+          {payrolls.some((p) => p.status !== 'PAID') && (
+            <button
+              onClick={handleBatchDisburse}
+              className="flex items-center gap-1.5 bg-emerald-600 text-white font-semibold text-xs px-3.5 py-2 rounded-lg hover:bg-emerald-700 shadow cursor-pointer"
+            >
+              <Layers className="w-4 h-4" />
+              Chi Lương Hàng Loạt
+            </button>
+          )}
+          {payrolls.length > 0 && (
+            <button
+              onClick={handleExportPayrollExcel}
+              className="flex items-center gap-1.5 bg-white border border-slate-300 text-slate-700 font-semibold text-xs px-3 py-2 rounded-lg hover:bg-slate-50 shadow-xs cursor-pointer"
+            >
+              <Download className="w-4 h-4 text-emerald-600" />
+              Xuất Excel
+            </button>
+          )}
         </div>
       </div>
 
@@ -317,7 +393,13 @@ export const PayrollScreen: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              {payrolls.map((p) => {
+              {payrolls.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="p-8 text-center text-slate-400 text-xs">
+                    Chưa có bảng lương cho Tháng {month}/{year}. Bấm <strong>"Chạy Tính Lương Tự Động"</strong> ở góc trên để tổng hợp lương, KPI và tạm ứng cho toàn bộ nhân sự.
+                  </td>
+                </tr>
+              ) : payrolls.map((p) => {
                 const isSelected = selectedPayrollId === p.id;
                 const totalKpi = Number(p.newStudentBonusAmount) + Number(p.onTimeLevelupBonusAmount);
                 return (

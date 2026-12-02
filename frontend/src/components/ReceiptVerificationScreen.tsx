@@ -1,10 +1,14 @@
 import { API_BASE_URL } from '../config/api';
 import React, { useState, useEffect } from 'react';
-import { FileCheck, CheckCircle2, Eye, AlertCircle, RefreshCw, Upload, Banknote, ShieldCheck, Clock, CheckCircle, XCircle, Printer } from 'lucide-react';
+import { FileCheck, CheckCircle2, Eye, AlertCircle, RefreshCw, Upload, Banknote, ShieldCheck, Clock, CheckCircle, XCircle, Printer, Download, MessageCircle, ShoppingBag } from 'lucide-react';
 import { PrintableReceiptModal } from './PrintableReceiptModal';
+import { exportToExcelCsv } from '../utils/exportCsv';
 
 export const ReceiptVerificationScreen: React.FC = () => {
+  const [viewMode, setViewMode] = useState<'INSTALLMENTS' | 'ORDERS'>('INSTALLMENTS');
   const [installments, setInstallments] = useState<any[]>([]);
+  const [orders, setOrders] = useState<any[]>([]);
+  const [orderDebtFilter, setOrderDebtFilter] = useState<'ALL' | 'DEBT' | 'PAID'>('ALL');
   const [filterTab, setFilterTab] = useState<'ALL' | 'PROVISIONAL' | 'COMPLETED' | 'PENDING'>('ALL');
   const [loading, setLoading] = useState(false);
   const [selectedInst, setSelectedInst] = useState<any>(null);
@@ -32,7 +36,73 @@ export const ReceiptVerificationScreen: React.FC = () => {
 
   useEffect(() => {
     fetchInstallments();
+    fetchOrders();
   }, []);
+
+  const fetchOrders = async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/pos/orders`);
+      const data = await res.json();
+      if (data.success) setOrders(data.data || []);
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const handleSendTuitionZalo = async (order: any) => {
+    try {
+      const dueAmount = Number(order.remainingDebt) > 0 ? Number(order.remainingDebt) : Number(order.finalTotal);
+      const nextInst = order.installments?.find((i: any) => i.status !== 'PAID');
+      const fmtRes = await fetch(`${API_BASE_URL}/api/plugin/zalo/format-message`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'TUITION_REMINDER',
+          studentName: order.student?.fullName,
+          amount: dueAmount,
+          dueDate: nextInst?.dueDate ? new Date(nextInst.dueDate).toLocaleDateString('vi-VN') : 'Trong tuần này',
+          orderCode: order.orderCode,
+        }),
+      });
+      const fmtData = await fmtRes.json();
+      const content = fmtData.content || `Nhắc học phí đơn ${order.orderCode}: ${dueAmount.toLocaleString('vi-VN')} đ`;
+      const sendRes = await fetch(`${API_BASE_URL}/api/plugin/zalo/send-personal`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          parentPhone: order.student?.parentPhone,
+          studentName: order.student?.fullName,
+          messageContent: content,
+          messageType: 'TUITION_REMINDER',
+        }),
+      });
+      const sendData = await sendRes.json();
+      navigator.clipboard?.writeText(content).catch(() => {});
+      if (sendData.success && sendData.zaloChatUrl) {
+        window.open(sendData.zaloChatUrl, '_blank');
+        setMessage({ type: 'success', text: `Đã sao chép tin nhắn nhắc học phí & mở Zalo PH bé ${order.student?.fullName}!` });
+      }
+    } catch (e: any) {
+      setMessage({ type: 'error', text: e.message });
+    }
+  };
+
+  const handleExportOrdersExcel = () => {
+    const headers = ['Mã Đơn', 'Ngày Tạo', 'Học Viên', 'SĐT Phụ Huynh', 'Tổng Đơn (VNĐ)', 'Ưu Đãi (VNĐ)', 'Đã Thu (VNĐ)', 'Còn Nợ (VNĐ)', 'Trạng Thái', 'Thu Ngân'];
+    const rows = orders.map((o) => [
+      o.orderCode,
+      new Date(o.createdAt).toLocaleDateString('vi-VN'),
+      o.student?.fullName || '',
+      o.student?.parentPhone || '',
+      Number(o.finalTotal),
+      Number(o.discountAmount || 0),
+      Number(o.paidAmount),
+      Number(o.remainingDebt),
+      o.paymentStatus === 'PAID' ? 'Đã thu đủ' : 'Còn công nợ',
+      o.cashierName || '',
+    ]);
+    exportToExcelCsv(`Lich_Su_Don_Hang_Cong_No.csv`, headers, rows);
+  };
 
   const fetchInstallments = async () => {
     setLoading(true);
@@ -207,14 +277,100 @@ export const ReceiptVerificationScreen: React.FC = () => {
             Quy trình: Tự động đối soát bill → <strong>Hạch toán tạm cho học viên vào lớp ngay</strong> → Kế toán xác nhận tiền nổi để hoàn tất chứng từ
           </p>
         </div>
-        <button
-          onClick={fetchInstallments}
-          className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 text-slate-700 text-xs font-semibold rounded-lg border hover:bg-slate-200"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          Làm Mới
-        </button>
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => setViewMode('INSTALLMENTS')}
+              className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${viewMode === 'INSTALLMENTS' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600'}`}
+            >
+              Duyệt Đợt Thanh Toán ({installments.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => { setViewMode('ORDERS'); fetchOrders(); }}
+              className={`px-3 py-1.5 rounded-lg transition cursor-pointer flex items-center gap-1 ${viewMode === 'ORDERS' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'}`}
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              Lịch Sử Đơn Hàng & Công Nợ ({orders.length})
+            </button>
+          </div>
+          <button
+            onClick={() => { fetchInstallments(); fetchOrders(); }}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 text-slate-700 text-xs font-semibold rounded-lg border hover:bg-slate-200 cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Làm Mới
+          </button>
+        </div>
       </div>
+
+      {viewMode === 'ORDERS' && (
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden space-y-4 p-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs font-semibold">
+              <button onClick={() => setOrderDebtFilter('ALL')} className={`px-3 py-1.5 rounded-lg cursor-pointer ${orderDebtFilter === 'ALL' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600'}`}>Tất cả ({orders.length})</button>
+              <button onClick={() => setOrderDebtFilter('DEBT')} className={`px-3 py-1.5 rounded-lg cursor-pointer ${orderDebtFilter === 'DEBT' ? 'bg-amber-600 text-white' : 'bg-slate-100 text-slate-600'}`}>Còn công nợ ({orders.filter((o) => Number(o.remainingDebt) > 0).length})</button>
+              <button onClick={() => setOrderDebtFilter('PAID')} className={`px-3 py-1.5 rounded-lg cursor-pointer ${orderDebtFilter === 'PAID' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'}`}>Đã thu đủ ({orders.filter((o) => Number(o.remainingDebt) === 0).length})</button>
+            </div>
+            <button onClick={handleExportOrdersExcel} className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
+              <Download className="w-3.5 h-3.5 text-emerald-600" />
+              Xuất Excel Công Nợ
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 text-slate-600 font-bold uppercase border-b">
+                <tr>
+                  <th className="p-3">Mã Đơn & Ngày</th>
+                  <th className="p-3">Học Viên / Phụ Huynh</th>
+                  <th className="p-3 text-right">Tổng Đơn</th>
+                  <th className="p-3 text-right">Đã Thu</th>
+                  <th className="p-3 text-right">Còn Nợ</th>
+                  <th className="p-3 text-center">Trạng Thái</th>
+                  <th className="p-3 text-right">Thao Tác</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {orders
+                  .filter((o) => orderDebtFilter === 'ALL' || (orderDebtFilter === 'DEBT' ? Number(o.remainingDebt) > 0 : Number(o.remainingDebt) === 0))
+                  .map((o) => (
+                    <tr key={o.id} className="hover:bg-slate-50">
+                      <td className="p-3">
+                        <div className="font-mono font-bold text-indigo-700">{o.orderCode}</div>
+                        <div className="text-[11px] text-slate-400">{new Date(o.createdAt).toLocaleDateString('vi-VN')}</div>
+                      </td>
+                      <td className="p-3">
+                        <div className="font-bold text-slate-800">{o.student?.fullName}</div>
+                        <div className="text-[11px] text-slate-500">PH: {o.student?.parentName} • {o.student?.parentPhone}</div>
+                      </td>
+                      <td className="p-3 text-right font-bold text-slate-800">{Number(o.finalTotal).toLocaleString('vi-VN')} đ</td>
+                      <td className="p-3 text-right font-bold text-emerald-700">{Number(o.paidAmount).toLocaleString('vi-VN')} đ</td>
+                      <td className="p-3 text-right font-bold text-rose-600">{Number(o.remainingDebt).toLocaleString('vi-VN')} đ</td>
+                      <td className="p-3 text-center">
+                        <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${Number(o.remainingDebt) === 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                          {Number(o.remainingDebt) === 0 ? 'Đã thu đủ' : 'Còn công nợ'}
+                        </span>
+                      </td>
+                      <td className="p-3 text-right">
+                        {Number(o.remainingDebt) > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleSendTuitionZalo(o)}
+                            className="px-2.5 py-1 rounded-lg bg-sky-50 text-sky-700 border border-sky-200 hover:bg-sky-100 font-semibold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            Nhắc Phí Zalo
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {message && (
         <div

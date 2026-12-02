@@ -2,8 +2,10 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '../../lib/prisma';
 import { AssessmentType, EnrollmentStatus, AttendanceStatus, AttendanceType } from '@prisma/client';
 import { eventBus, DomainEvent } from '../../events/event-bus';
+import { requireAuth, requireRoles } from '../../middlewares/auth.middleware';
 
 export const academicRouter = Router();
+academicRouter.use(requireAuth);
 
 // 1. Get Enrollments with Full Progress Pipeline (Wireframe 2)
 academicRouter.get('/enrollments', async (req: Request, res: Response) => {
@@ -71,7 +73,7 @@ academicRouter.get('/enrollments/:id', async (req: Request, res: Response) => {
 });
 
 // 3. Create Reservation (Bảo lưu tối đa 90 ngày)
-academicRouter.post('/enrollments/:id/reservation', async (req: Request, res: Response) => {
+academicRouter.post('/enrollments/:id/reservation', requireRoles('ADMIN', 'ACADEMIC_AFFAIRS'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { startDate, endDate, reason, approvedBy } = req.body;
@@ -116,7 +118,7 @@ academicRouter.post('/enrollments/:id/reservation', async (req: Request, res: Re
 });
 
 // 4. Resume From Reservation (Học viên đi học lại -> Tự động bù ngày vào Max_Expired_Date)
-academicRouter.post('/reservations/:id/resume', async (req: Request, res: Response) => {
+academicRouter.post('/reservations/:id/resume', requireRoles('ADMIN', 'ACADEMIC_AFFAIRS'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const reservation = await prisma.reservation.findUnique({
@@ -165,7 +167,7 @@ academicRouter.post('/reservations/:id/resume', async (req: Request, res: Respon
 });
 
 // 5. Submit Assessment (Buổi 1, 12, 24)
-academicRouter.post('/enrollments/:id/assessments', async (req: Request, res: Response) => {
+academicRouter.post('/enrollments/:id/assessments', requireRoles('ADMIN', 'ACADEMIC_AFFAIRS', 'TEACHER'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { teacherId, testType, sessionNumber, score, evaluationDetails, isPassed, attachmentUrls } = req.body;
@@ -234,7 +236,7 @@ academicRouter.post('/enrollments/:id/assessments', async (req: Request, res: Re
 });
 
 // 6. Activate Next Course in Combo (Wireframe 2 - Nút Kích Hoạt Khoá Kế Tiếp)
-academicRouter.post('/enrollments/:id/activate-next-combo', async (req: Request, res: Response) => {
+academicRouter.post('/enrollments/:id/activate-next-combo', requireRoles('ADMIN', 'ACADEMIC_AFFAIRS'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { newClassId } = req.body;
@@ -290,7 +292,7 @@ academicRouter.post('/enrollments/:id/activate-next-combo', async (req: Request,
 });
 
 // 7. Khởi Tạo Khóa Học Đang Dở Dang (Nhập học viên đang học khi bắt đầu dùng EMS)
-academicRouter.post('/enrollments/in-progress', async (req: Request, res: Response) => {
+academicRouter.post('/enrollments/in-progress', requireRoles('ADMIN', 'ACADEMIC_AFFAIRS'), async (req: Request, res: Response) => {
   try {
     const {
       branchId,

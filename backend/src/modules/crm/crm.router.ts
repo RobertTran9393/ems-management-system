@@ -1,8 +1,10 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../../lib/prisma';
 import { LeadStatus, AttendanceStatus } from '@prisma/client';
+import { requireAuth, requireRoles } from '../../middlewares/auth.middleware';
 
 export const crmRouter = Router();
+crmRouter.use(requireAuth, requireRoles('ADMIN', 'SALE', 'ACADEMIC_AFFAIRS', 'ACCOUNTANT', 'TEACHER'));
 
 // 1. Get Leads
 crmRouter.get('/leads', async (req: Request, res: Response) => {

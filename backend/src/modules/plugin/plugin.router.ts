@@ -1,12 +1,16 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../../lib/prisma';
+import { requireAuth } from '../../middlewares/auth.middleware';
+import { getVietQrConfig } from '../../lib/vietqr';
 
 export const pluginRouter = Router();
+pluginRouter.use(requireAuth);
 
 // 1. Generate formatted message for Zalo cá nhân
 pluginRouter.post('/zalo/format-message', async (req: Request, res: Response) => {
   try {
     const { type, studentName, parentName, sessionNumber, score, teacherComment, amount, dueDate, orderCode } = req.body;
+    const vietQr = await getVietQrConfig();
 
     let messageContent = '';
 
@@ -31,7 +35,7 @@ pluginRouter.post('/zalo/format-message', async (req: Request, res: Response) =>
         `• Số tiền: ${Number(amount).toLocaleString('vi-VN')} đ\n` +
         `• Hạn đóng: ${dueDate || 'Trong tuần này'}\n` +
         `• Nội dung chuyển khoản: ${orderCode || 'HP'}\n` +
-        `• Số TK: 123456789 - MB Bank - CTK: TRUNG TAM TOAN TRI TUE SBR\n` +
+        `• Số TK: ${vietQr.accountNo} - ${vietQr.bankName} - CTK: ${vietQr.accountName}\n` +
         `Xin cảm ơn Quý phụ huynh!`;
     }
 

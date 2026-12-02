@@ -1,7 +1,9 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../../lib/prisma';
+import { requireAuth, requireRoles } from '../../middlewares/auth.middleware';
 
 export const catalogRouter = Router();
+catalogRouter.use(requireAuth);
 
 // 1. Get Courses
 catalogRouter.get('/courses', async (req: Request, res: Response) => {
@@ -56,10 +58,13 @@ catalogRouter.get('/classes', async (req: Request, res: Response) => {
   }
 });
 
-// 4. Create Class & Auto Generate 24 Sessions
-catalogRouter.post('/classes', async (req: Request, res: Response) => {
+// 4. Create Class & Auto Generate Sessions matching course.totalSessions
+catalogRouter.post('/classes', requireRoles('ADMIN', 'ACADEMIC_AFFAIRS'), async (req: Request, res: Response) => {
   try {
     const { classCode, courseId, branchId, roomName, mainTeacherId, scheduleDays, scheduleTime, startDate, maxStudents } = req.body;
+
+    const course = await prisma.course.findUnique({ where: { id: courseId } });
+    const sessionTotal = course?.totalSessions || 24;
 
     const newClass = await prisma.class.create({
       data: {
@@ -71,18 +76,18 @@ catalogRouter.post('/classes', async (req: Request, res: Response) => {
         scheduleDays,
         scheduleTime,
         startDate: new Date(startDate),
-        maxStudents: maxStudents || 15,
+        maxStudents: Number(maxStudents) || 15,
       },
     });
 
-    // Auto generate 24 sessions
+    // Auto generate sessions according to course.totalSessions
     const [startH = '17:30', endH = '19:00'] = scheduleTime ? scheduleTime.split('-').map((s: string) => s.trim()) : [];
     const baseDate = new Date(startDate);
 
     const sessionData = [];
-    for (let i = 1; i <= 24; i++) {
+    for (let i = 1; i <= sessionTotal; i++) {
       const sDate = new Date(baseDate);
-      sDate.setDate(sDate.getDate() + (i - 1) * 3.5);
+      sDate.setDate(sDate.getDate() + Math.round((i - 1) * 3.5));
       sessionData.push({
         classId: newClass.id,
         sessionNumber: i,
@@ -97,14 +102,49 @@ catalogRouter.post('/classes', async (req: Request, res: Response) => {
 
     await prisma.classSession.createMany({ data: sessionData });
 
-    return res.json({ success: true, data: newClass, sessionsCount: sessionData.length });
+    return res.json({ success: true, data: newClass, sessionsCount: sessionData.length, message: `Đã tạo lớp ${classCode} với ${sessionData.length} buổi học` });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// 4.1 Update Class (Cập nhật thông tin lớp học / phòng / giáo viên)
+catalogRouter.put('/classes/:id', requireRoles('ADMIN', 'ACADEMIC_AFFAIRS'), async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { roomName, mainTeacherId, scheduleDays, scheduleTime, maxStudents, status } = req.body;
+    const updateData: any = {};
+    if (roomName !== undefined) updateData.roomName = roomName;
+    if (mainTeacherId !== undefined) updateData.mainTeacherId = mainTeacherId;
+    if (scheduleDays !== undefined) updateData.scheduleDays = scheduleDays;
+    if (scheduleTime !== undefined) updateData.scheduleTime = scheduleTime;
+    if (maxStudents !== undefined) updateData.maxStudents = Number(maxStudents);
+    if (status !== undefined) updateData.status = status;
+
+    const updated = await prisma.class.update({
+      where: { id },
+      data: updateData,
+      include: { course: true, mainTeacher: { select: { id: true, fullName: true } } },
+    });
+    return res.json({ success: true, data: updated, message: 'Cập nhật lớp học thành công' });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// 4.2 Delete / Archive Class
+catalogRouter.delete('/classes/:id', requireRoles('ADMIN', 'ACADEMIC_AFFAIRS'), async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    await prisma.class.update({ where: { id }, data: { status: 'INACTIVE' } });
+    return res.json({ success: true, message: 'Đã đóng lớp học thành công' });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
   }
 });
 
 // 5. Create Course (Tạo khóa học mới)
-catalogRouter.post('/courses', async (req: Request, res: Response) => {
+catalogRouter.post('/courses', requireRoles('ADMIN', 'ACADEMIC_AFFAIRS'), async (req: Request, res: Response) => {
   try {
     const { courseCode, name, subjectType, levelOrder, totalSessions, standardMonths, maxMonths, tuitionFee } = req.body;
     const course = await prisma.course.create({
@@ -127,7 +167,7 @@ catalogRouter.post('/courses', async (req: Request, res: Response) => {
 });
 
 // 6. Update Course (Cập nhật học phí & thông tin khóa học)
-catalogRouter.put('/courses/:id', async (req: Request, res: Response) => {
+catalogRouter.put('/courses/:id', requireRoles('ADMIN', 'ACADEMIC_AFFAIRS'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { name, subjectType, levelOrder, totalSessions, standardMonths, maxMonths, tuitionFee, status } = req.body;
@@ -152,7 +192,7 @@ catalogRouter.put('/courses/:id', async (req: Request, res: Response) => {
 });
 
 // 7. Delete / Inactivate Course
-catalogRouter.delete('/courses/:id', async (req: Request, res: Response) => {
+catalogRouter.delete('/courses/:id', requireRoles('ADMIN', 'ACADEMIC_AFFAIRS'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     await prisma.course.update({
@@ -166,7 +206,7 @@ catalogRouter.delete('/courses/:id', async (req: Request, res: Response) => {
 });
 
 // 8. Create Course Combo (Tạo combo khóa học ưu đãi)
-catalogRouter.post('/combos', async (req: Request, res: Response) => {
+catalogRouter.post('/combos', requireRoles('ADMIN', 'ACADEMIC_AFFAIRS'), async (req: Request, res: Response) => {
   try {
     const { comboCode, name, totalCourses, originalPrice, comboPrice, courseIds } = req.body;
     const combo = await prisma.courseCombo.create({
@@ -193,7 +233,7 @@ catalogRouter.post('/combos', async (req: Request, res: Response) => {
 });
 
 // 9. Update Course Combo
-catalogRouter.put('/combos/:id', async (req: Request, res: Response) => {
+catalogRouter.put('/combos/:id', requireRoles('ADMIN', 'ACADEMIC_AFFAIRS'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { name, totalCourses, originalPrice, comboPrice, status } = req.body;
@@ -215,7 +255,7 @@ catalogRouter.put('/combos/:id', async (req: Request, res: Response) => {
 });
 
 // 10. Delete / Inactivate Course Combo
-catalogRouter.delete('/combos/:id', async (req: Request, res: Response) => {
+catalogRouter.delete('/combos/:id', requireRoles('ADMIN', 'ACADEMIC_AFFAIRS'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     await prisma.courseCombo.update({

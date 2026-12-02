@@ -1,8 +1,11 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../../lib/prisma';
 import { FundTransactionType, FundCategory, PaymentMethod } from '@prisma/client';
+import { requireAuth, requireRoles } from '../../middlewares/auth.middleware';
+import { recordAuditLog } from '../../lib/audit';
 
 export const fundRouter = Router();
+fundRouter.use(requireAuth, requireRoles('ADMIN', 'ACCOUNTANT'));
 
 /**
  * GET /api/fund/summary
@@ -115,20 +118,55 @@ fundRouter.get('/summary', async (req: Request, res: Response) => {
       select: {
         amount: true,
         paymentMethod: true,
+        paidAt: true,
       },
     });
 
+    // Determine period bounds for matching period tuition receipts
+    let periodStart: Date | null = null;
+    let periodEnd: Date | null = null;
+    if (startDate && endDate) {
+      periodStart = new Date(String(startDate));
+      periodEnd = new Date(String(endDate));
+    } else if (month && year) {
+      const m = Number(month);
+      const y = Number(year);
+      periodStart = new Date(y, m - 1, 1);
+      periodEnd = new Date(y, m, 0, 23, 59, 59, 999);
+    }
+
     let studentReceiptsCash = 0;
     let studentReceiptsBank = 0;
+    let periodStudentReceiptsCash = 0;
+    let periodStudentReceiptsBank = 0;
+
     for (const inst of studentPaidInstallments) {
       const amt = Number(inst.amount);
-      if (inst.paymentMethod === PaymentMethod.CASH) {
-        studentReceiptsCash += amt;
-      } else {
-        studentReceiptsBank += amt;
+      const isCash = inst.paymentMethod === PaymentMethod.CASH;
+      if (isCash) studentReceiptsCash += amt;
+      else studentReceiptsBank += amt;
+
+      const inPeriod =
+        !periodStart ||
+        !periodEnd ||
+        (inst.paidAt && inst.paidAt >= periodStart && inst.paidAt <= periodEnd);
+
+      if (inPeriod) {
+        if (isCash) periodStudentReceiptsCash += amt;
+        else periodStudentReceiptsBank += amt;
       }
     }
 
+    const totalPeriodStudentReceipts = periodStudentReceiptsCash + periodStudentReceiptsBank;
+    if (totalPeriodStudentReceipts > 0) {
+      categoryBreakdown['THU_HOC_PHI'] = {
+        receipts: totalPeriodStudentReceipts,
+        payments: 0,
+      };
+    }
+
+    const combinedPeriodReceiptsCash = periodReceiptsCash + periodStudentReceiptsCash;
+    const combinedPeriodReceiptsBank = periodReceiptsBank + periodStudentReceiptsBank;
     const liveCashBalance = (allTimeReceiptsCash + studentReceiptsCash) - allTimePaymentsCash;
     const liveBankBalance = (allTimeReceiptsBank + studentReceiptsBank) - allTimePaymentsBank;
     const liveTotalBalance = liveCashBalance + liveBankBalance;
@@ -140,13 +178,15 @@ fundRouter.get('/summary', async (req: Request, res: Response) => {
         liveBankBalance,
         liveTotalBalance,
         period: {
-          receiptsCash: periodReceiptsCash,
-          receiptsBank: periodReceiptsBank,
-          totalReceipts: periodReceiptsCash + periodReceiptsBank,
+          receiptsCash: combinedPeriodReceiptsCash,
+          receiptsBank: combinedPeriodReceiptsBank,
+          studentTuitionReceipts: totalPeriodStudentReceipts,
+          otherReceipts: periodReceiptsCash + periodReceiptsBank,
+          totalReceipts: combinedPeriodReceiptsCash + combinedPeriodReceiptsBank,
           paymentsCash: periodPaymentsCash,
           paymentsBank: periodPaymentsBank,
           totalPayments: periodPaymentsCash + periodPaymentsBank,
-          netFlow: (periodReceiptsCash + periodReceiptsBank) - (periodPaymentsCash + periodPaymentsBank),
+          netFlow: (combinedPeriodReceiptsCash + combinedPeriodReceiptsBank) - (periodPaymentsCash + periodPaymentsBank),
         },
         categoryBreakdown,
       },
@@ -368,6 +408,13 @@ fundRouter.delete('/transactions/:id', async (req: Request, res: Response) => {
     }
 
     await prisma.fundTransaction.delete({ where: { id } });
+    await recordAuditLog({
+      req,
+      action: 'DELETE_FUND_TRANSACTION',
+      entity: 'FundTransaction',
+      entityId: id,
+      oldData: { code: tx.code, type: tx.type, category: tx.category, amount: Number(tx.amount) },
+    });
 
     return res.json({
       success: true,

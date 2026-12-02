@@ -1,6 +1,16 @@
 import { API_BASE_URL } from '../config/api';
 import React, { useState, useEffect } from 'react';
-import { Users, Phone, UserPlus, Calendar, Award, CheckCircle, AlertCircle, ShoppingCart } from 'lucide-react';
+import { Users, Phone, UserPlus, Calendar, Award, CheckCircle, AlertCircle, ShoppingCart, MessageCircle } from 'lucide-react';
+
+const LEAD_STATUS_MAP: Record<string, { label: string; color: string }> = {
+  NEW: { label: 'Mới tiếp nhận', color: 'bg-sky-100 text-sky-800' },
+  CONSULTING: { label: 'Đang tư vấn', color: 'bg-blue-100 text-blue-800' },
+  TRIAL_SCHEDULED: { label: 'Hẹn học thử', color: 'bg-indigo-100 text-indigo-800' },
+  TRIAL_ATTENDED: { label: 'Đã học thử', color: 'bg-purple-100 text-purple-800' },
+  PAYMENT_PENDING: { label: 'Chờ đóng phí', color: 'bg-amber-100 text-amber-800' },
+  CONVERTED: { label: 'Đã thành HV chính thức', color: 'bg-emerald-100 text-emerald-800' },
+  CANCELLED: { label: 'Hủy tư vấn', color: 'bg-rose-100 text-rose-700' },
+};
 
 export const CrmScreen: React.FC = () => {
   const [leads, setLeads] = useState<any[]>([]);
@@ -17,7 +27,7 @@ export const CrmScreen: React.FC = () => {
   // Trial Modal state
   const [showTrialModal, setShowTrialModal] = useState(false);
   const [activeLead, setActiveLead] = useState<any>(null);
-  const [trialDate, setTrialDate] = useState('2026-10-25');
+  const [trialDate, setTrialDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [entryScore, setEntryScore] = useState<number>(8.5);
   const [trialEvaluation, setTrialEvaluation] = useState('Bé tiếp thu nhanh, phản xạ tính toán tốt');
 
@@ -108,6 +118,47 @@ export const CrmScreen: React.FC = () => {
     }
   };
 
+  const handleUpdateLeadStatus = async (leadId: string, newStatus: string) => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/crm/leads/${leadId}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: newStatus }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setMessage({ type: 'success', text: `Đã chuyển trạng thái sang "${LEAD_STATUS_MAP[newStatus]?.label || newStatus}"` });
+        fetchLeads();
+      }
+    } catch (e: any) {
+      console.error(e);
+    }
+  };
+
+  const handleSendZaloLead = async (lead: any) => {
+    try {
+      const content = `Xin chào Phụ huynh ${lead.parentName}, trung tâm xin gửi thông tin tư vấn khóa ${lead.interestedSubject || 'Toán Trí Tuệ'} cho bé ${lead.studentName}.`;
+      const res = await fetch(`${API_BASE_URL}/api/plugin/zalo/send-personal`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          parentPhone: lead.parentPhone,
+          studentName: lead.studentName,
+          messageContent: content,
+          messageType: 'CRM_CONSULT',
+        }),
+      });
+      const data = await res.json();
+      if (data.success && data.zaloChatUrl) {
+        navigator.clipboard?.writeText(content).catch(() => {});
+        window.open(data.zaloChatUrl, '_blank');
+        setMessage({ type: 'success', text: `Đã sao chép lời chào & mở Zalo Phụ huynh ${lead.parentName} (${lead.parentPhone})` });
+      }
+    } catch (e: any) {
+      console.error(e);
+    }
+  };
+
   return (
     <div className="max-w-7xl mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
       {/* Header */}
@@ -174,17 +225,19 @@ export const CrmScreen: React.FC = () => {
                   </td>
                   <td className="p-3 text-slate-700">{l.interestedSubject}</td>
                   <td className="p-3">
-                    <span
-                      className={`text-xs px-2 py-0.5 rounded font-bold ${
-                        l.status === 'CONVERTED'
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : l.status === 'TRIAL_ATTENDED'
-                          ? 'bg-purple-100 text-purple-800'
-                          : 'bg-blue-100 text-blue-800'
+                    <select
+                      value={l.status}
+                      onChange={(e) => handleUpdateLeadStatus(l.id, e.target.value)}
+                      className={`text-xs px-2 py-1 rounded-lg font-bold border border-transparent cursor-pointer outline-none ${
+                        LEAD_STATUS_MAP[l.status]?.color || 'bg-slate-100 text-slate-700'
                       }`}
                     >
-                      {l.status}
-                    </span>
+                      {Object.entries(LEAD_STATUS_MAP).map(([code, meta]) => (
+                        <option key={code} value={code} className="bg-white text-slate-800">
+                          {meta.label}
+                        </option>
+                      ))}
+                    </select>
                   </td>
                   <td className="p-3">
                     {l.trialSessions?.[0]?.entryTestScore ? (
@@ -198,6 +251,16 @@ export const CrmScreen: React.FC = () => {
                   </td>
                   <td className="p-3 text-right">
                     <div className="flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSendZaloLead(l)}
+                        className="text-xs bg-sky-50 text-sky-700 border border-sky-200 px-2 py-1 rounded-lg font-semibold hover:bg-sky-100 transition cursor-pointer flex items-center gap-1"
+                        title="Nhắn tin Zalo trực tiếp với Phụ huynh"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        <span>Zalo</span>
+                      </button>
+
                       <button
                         type="button"
                         onClick={() => {

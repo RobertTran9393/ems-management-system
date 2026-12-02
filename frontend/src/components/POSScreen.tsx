@@ -48,8 +48,8 @@ export const POSScreen: React.FC = () => {
   const [customerGivenAmount, setCustomerGivenAmount] = useState<number>(0);
 
   const [installment1Amount, setInstallment1Amount] = useState<number>(0);
-  const [installment2Date, setInstallment2Date] = useState<string>('2026-11-15');
-  const [installment3Date, setInstallment3Date] = useState<string>('2026-12-15');
+  const [installment2Date, setInstallment2Date] = useState<string>(() => new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0]);
+  const [installment3Date, setInstallment3Date] = useState<string>(() => new Date(Date.now() + 60 * 86400000).toISOString().split('T')[0]);
 
   // Order result state
   const [createdOrder, setCreatedOrder] = useState<any>(null);
@@ -315,7 +315,7 @@ export const POSScreen: React.FC = () => {
           >
             {branches.map((b) => (
               <option key={b.id} value={b.id}>
-                {b.name}
+                {b.name} ({b.code})
               </option>
             ))}
           </select>
@@ -351,11 +351,22 @@ export const POSScreen: React.FC = () => {
                 className="w-full border border-slate-300 rounded-lg p-2.5 text-sm bg-slate-50 focus:bg-white"
               >
                 <option value="">-- Chọn khách hàng / học sinh --</option>
-                {leads.map((lead) => (
-                  <option key={lead.id} value={lead.id}>
-                    {lead.studentName} - PH: {lead.parentName} ({lead.parentPhone}) [{lead.status}]
-                  </option>
-                ))}
+                {leads.map((lead) => {
+                  const stLabel: Record<string, string> = {
+                    NEW: 'Mới tiếp nhận',
+                    CONSULTING: 'Đang tư vấn',
+                    TRIAL_SCHEDULED: 'Hẹn học thử',
+                    TRIAL_ATTENDED: 'Đã học thử',
+                    PAYMENT_PENDING: 'Chờ đóng phí',
+                    CONVERTED: 'Đã chuyển đổi',
+                    CANCELLED: 'Đã hủy',
+                  };
+                  return (
+                    <option key={lead.id} value={lead.id}>
+                      {lead.studentName} - PH: {lead.parentName} ({lead.parentPhone}) [{stLabel[lead.status] || lead.status}]
+                    </option>
+                  );
+                })}
               </select>
               {selectedLeadId && (
                 <div className="mt-2 p-2.5 bg-blue-50 border border-blue-200 rounded text-xs text-blue-800">

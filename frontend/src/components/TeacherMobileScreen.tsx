@@ -4,6 +4,8 @@ import { MapPin, AlertCircle, Send, Smartphone, Award, ShieldCheck, MessageCircl
 
 export const TeacherMobileScreen: React.FC = () => {
   const [sessions, setSessions] = useState<any[]>([]);
+  const [selectedClassFilter, setSelectedClassFilter] = useState<string>('all');
+  const [selectedDateFilter, setSelectedDateFilter] = useState<string>('');
   const [selectedSessionId, setSelectedSessionId] = useState<string>('');
   const [selectedSession, setSelectedSession] = useState<any>(null);
 
@@ -115,10 +117,27 @@ export const TeacherMobileScreen: React.FC = () => {
     setShowZaloModal(true);
   };
 
-  const handleCopyAndOpenZalo = () => {
-    navigator.clipboard.writeText(zaloMessageContent);
+  const handleCopyAndOpenZalo = async () => {
+    navigator.clipboard?.writeText(zaloMessageContent).catch(() => {});
     setCopied(true);
     if (zaloTargetStudent?.parentPhone) {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/plugin/zalo/send-personal`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            parentPhone: zaloTargetStudent.parentPhone,
+            studentName: zaloTargetStudent.fullName,
+            messageContent: zaloMessageContent,
+            messageType: 'ATTENDANCE',
+          }),
+        });
+        const data = await res.json();
+        if (data.success && data.zaloChatUrl) {
+          window.open(data.zaloChatUrl, '_blank');
+          return;
+        }
+      } catch {}
       const cleanPhone = zaloTargetStudent.parentPhone.replace(/\D/g, '');
       window.open(`https://zalo.me/${cleanPhone}`, '_blank');
     }
@@ -225,18 +244,49 @@ export const TeacherMobileScreen: React.FC = () => {
 
         {/* Content Area */}
         <div className="bg-slate-50 text-slate-900 rounded-2xl p-4 my-2 max-h-[80vh] overflow-y-auto space-y-4">
+          {/* Filter Class & Date */}
+          <div className="grid grid-cols-2 gap-2">
+            <select
+              value={selectedClassFilter}
+              onChange={(e) => {
+                const cId = e.target.value;
+                setSelectedClassFilter(cId);
+                const list = sessions.filter((it) => cId === 'all' || it.classId === cId);
+                if (list.length > 0) handleSelectSession(list[0].id);
+              }}
+              className="border border-slate-300 rounded-lg px-2 py-1 text-[11px] bg-white text-slate-800 font-semibold"
+            >
+              <option value="all">Tất cả lớp ({Array.from(new Set(sessions.map((it) => it.classId))).length})</option>
+              {Array.from(new Map(sessions.map((it) => [it.classId, it.class])).values()).map((cls: any) => (
+                <option key={cls?.id} value={cls?.id}>
+                  Lớp {cls?.classCode}
+                </option>
+              ))}
+            </select>
+            <input
+              type="date"
+              value={selectedDateFilter}
+              onChange={(e) => setSelectedDateFilter(e.target.value)}
+              title="Lọc theo ngày học"
+              className="border border-slate-300 rounded-lg px-2 py-1 text-[11px] bg-white text-slate-700"
+            />
+          </div>
+
           <div className="flex justify-between items-center">
             <h2 className="text-sm font-bold text-slate-800">Chọn Ca Học:</h2>
             <select
               value={selectedSessionId}
               onChange={(e) => handleSelectSession(e.target.value)}
-              className="border border-slate-300 rounded px-2 py-1 text-xs bg-white text-slate-800 max-w-[200px]"
+              className="border border-slate-300 rounded px-2 py-1 text-xs bg-white text-slate-800 max-w-[215px]"
             >
-              {sessions.map((item) => (
-                <option key={item.id} value={item.id}>
-                  Buổi {item.sessionNumber}/24 - {item.class?.classCode}
-                </option>
-              ))}
+              {sessions
+                .filter((item) => selectedClassFilter === 'all' || item.classId === selectedClassFilter)
+                .filter((item) => !selectedDateFilter || new Date(item.sessionDate).toISOString().split('T')[0] === selectedDateFilter)
+                .map((item) => (
+                  <option key={item.id} value={item.id}>
+                    Buổi {item.sessionNumber}/{item.class?.course?.totalSessions || 24} - {item.class?.classCode} ({new Date(item.sessionDate).toLocaleDateString('vi-VN')})
+                  </option>
+                ))}
             </select>
           </div>
 
@@ -263,8 +313,8 @@ export const TeacherMobileScreen: React.FC = () => {
                 <MapPin className={`w-4 h-4 ${isGpsValid ? 'text-emerald-600' : 'text-amber-600'}`} />
                 <span>
                   {isGpsValid
-                    ? `Định vị GPS Hợp Lệ (${distanceMeters !== null ? distanceMeters + 'm' : '< 150m'})`
-                    : 'Chưa Check-in tại cơ sở (Bị khoá)'}
+                    ? `Định vị GPS Hợp Lệ (${distanceMeters !== null ? distanceMeters + 'm' : `< ${s.class?.branch?.gpsRadiusMeters || 150}m`})`
+                    : `Chưa Check-in tại cơ sở (Bán kính ${s.class?.branch?.gpsRadiusMeters || 150}m)`}
                 </span>
               </div>
               {isGpsValid && <ShieldCheck className="w-4 h-4 text-emerald-600" />}

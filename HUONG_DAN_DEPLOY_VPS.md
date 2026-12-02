@@ -197,8 +197,9 @@ docker compose exec backend npm run prisma:seed
 > - 👑 **Quản Trị Viên (Admin):** `admin@sbr.edu.vn` / Mật khẩu: `123456`
 > - 💰 **Kế Toán (Accountant):** `ketoan@sbr.edu.vn` / Mật khẩu: `123456`
 > - 📚 **Giáo Vụ (Academic):** `giaovu@sbr.edu.vn` / Mật khẩu: `123456`
-> - 🎓 **Giáo Viên (Teacher):** `giaovien1@sbr.edu.vn` / Mật khẩu: `123456`
-> - 🎯 **Tư Vấn Tuyển Sinh (Sale):** `sale1@sbr.edu.vn` / Mật khẩu: `123456`
+> - 🎓 **Giáo Viên Fulltime (Teacher):** `gv.ngoc@sbr.edu.vn` / Mật khẩu: `123456`
+> - 🎓 **Giáo Viên Parttime (Teacher):** `gv.dung@sbr.edu.vn` / Mật khẩu: `123456`
+> - 🎯 **Tư Vấn Tuyển Sinh (Sale):** `sale@sbr.edu.vn` / Mật khẩu: `123456`
 >
 > *(Sau khi đăng nhập lần đầu, bạn có thể vào tab Quản Trị để đổi mật khẩu và cập nhật tên trung tâm/logo theo ý muốn).*
 

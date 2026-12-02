@@ -2,11 +2,15 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '../../lib/prisma';
 import { OrderStatus, InstallmentStatus, PaymentMethod, LeadStatus } from '@prisma/client';
 import { eventBus, DomainEvent } from '../../events/event-bus';
+import { requireAuth, requireRoles } from '../../middlewares/auth.middleware';
+import { getVietQrConfig, buildVietQrUrl } from '../../lib/vietqr';
+import { recordAuditLog } from '../../lib/audit';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 
 export const posRouter = Router();
+posRouter.use(requireAuth);
 
 // Configure Multer for Receipt Uploads with Strict Security Whitelist
 const uploadDir = path.join(__dirname, '../../../uploads/receipts');
@@ -180,7 +184,7 @@ posRouter.post('/installments/:id/submit-proof', async (req: Request, res: Respo
 });
 
 // 4. Confirm Bank Received (Kế toán kiểm tra tiền đã vào tài khoản ngân hàng -> Hoàn tất gạch nợ chính thức)
-posRouter.post('/installments/:id/confirm-bank-received', async (req: Request, res: Response) => {
+posRouter.post('/installments/:id/confirm-bank-received', requireRoles('ADMIN', 'ACCOUNTANT'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { accountantName = 'Kế toán trưởng', transactionRef, note } = req.body;
@@ -198,8 +202,8 @@ posRouter.post('/installments/:id/confirm-bank-received', async (req: Request, r
       return res.status(404).json({ success: false, message: 'Không tìm thấy đợt thanh toán' });
     }
 
-    if (installment.status === InstallmentStatus.PAID && installment.finalConfirmedAt) {
-      return res.status(400).json({ success: false, message: 'Đợt thanh toán này đã được xác nhận tiền vào tài khoản trước đó' });
+    if (installment.status === InstallmentStatus.PAID) {
+      return res.status(400).json({ success: false, message: 'Đợt thanh toán này đã được xác nhận hoàn tất trước đó' });
     }
 
     const finalReceiptNo = `PT-BANK-${Date.now().toString().slice(-8)}`;
@@ -221,7 +225,11 @@ posRouter.post('/installments/:id/confirm-bank-received', async (req: Request, r
       });
 
       const order = installment.order;
-      const newPaid = Number(order.paidAmount) + Number(installment.amount);
+      const paidAgg = await tx.paymentInstallment.aggregate({
+        where: { orderId: order.id, status: InstallmentStatus.PAID },
+        _sum: { amount: true },
+      });
+      const newPaid = Number(paidAgg._sum.amount || 0);
       const newDebt = Math.max(0, Number(order.finalTotal) - newPaid);
       const newStatus = newDebt === 0 ? OrderStatus.PAID : OrderStatus.PARTIALLY_PAID;
 
@@ -235,6 +243,14 @@ posRouter.post('/installments/:id/confirm-bank-received', async (req: Request, r
       });
 
       return inst;
+    });
+
+    await recordAuditLog({
+      req,
+      action: 'CONFIRM_BANK_RECEIVED',
+      entity: 'PaymentInstallment',
+      entityId: id,
+      newData: { amount: Number(installment.amount), accountantName, receiptNo: finalReceiptNo },
     });
 
     if (installment.installmentNo === 1) {
@@ -270,7 +286,7 @@ posRouter.post('/installments/:id/confirm-bank-received', async (req: Request, r
 });
 
 // 4.1 Reject Provisional Accounting (Hủy Hạch Toán Tạm Nếu Tiền Không Vào Tài Khoản)
-posRouter.post('/installments/:id/reject-provisional', async (req: Request, res: Response) => {
+posRouter.post('/installments/:id/reject-provisional', requireRoles('ADMIN', 'ACCOUNTANT'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { accountantName = 'Kế toán trưởng', reason = 'Tiền không nổi vào tài khoản sau thời gian đối soát' } = req.body;
@@ -338,7 +354,11 @@ posRouter.post('/installments/:id/pay-cash', async (req: Request, res: Response)
       });
 
       const order = installment.order;
-      const newPaid = Number(order.paidAmount) + Number(installment.amount);
+      const paidAgg = await tx.paymentInstallment.aggregate({
+        where: { orderId: order.id, status: InstallmentStatus.PAID },
+        _sum: { amount: true },
+      });
+      const newPaid = Number(paidAgg._sum.amount || 0);
       const newDebt = Math.max(0, Number(order.finalTotal) - newPaid);
       const newStatus = newDebt === 0 ? OrderStatus.PAID : OrderStatus.PARTIALLY_PAID;
 
@@ -480,10 +500,12 @@ posRouter.post('/checkout', async (req: Request, res: Response) => {
     let totalTuitionFee = 0;
     let totalProductFee = 0;
     const orderItemsData: any[] = [];
+    let selectedCourse: any = null;
 
     if (courseId) {
       const course = await prisma.course.findUnique({ where: { id: courseId } });
       if (course) {
+        selectedCourse = course;
         totalTuitionFee += Number(course.tuitionFee);
         orderItemsData.push({
           itemType: 'COURSE',
@@ -511,19 +533,33 @@ posRouter.post('/checkout', async (req: Request, res: Response) => {
 
     if (Array.isArray(products)) {
       for (const p of products) {
-        const itemTotal = Number(p.quantity) * Number(p.unitPrice);
+        const qty = Number(p.quantity);
+        if (qty <= 0) continue;
+        // Validate available stock
+        const stock = await prisma.branchStock.findUnique({
+          where: { branchId_productId: { branchId, productId: p.productId } },
+          include: { product: true },
+        });
+        if (stock && stock.quantity < qty) {
+          return res.status(400).json({
+            success: false,
+            message: `Không đủ tồn kho cho sản phẩm "${stock.product?.name || p.productId}" (Còn ${stock.quantity}, yêu cầu ${qty})`,
+          });
+        }
+        const itemTotal = qty * Number(p.unitPrice);
         totalProductFee += itemTotal;
         orderItemsData.push({
           itemType: 'PRODUCT',
           referenceId: p.productId,
           productId: p.productId,
-          quantity: Number(p.quantity),
+          quantity: qty,
           unitPrice: p.unitPrice,
           totalPrice: itemTotal,
         });
       }
     }
 
+    const vietQrCfg = await getVietQrConfig();
     const finalTotal = Math.max(0, totalTuitionFee + totalProductFee - Number(discountAmount));
     const orderCode = `ORD-${Date.now().toString().slice(-8)}`;
 
@@ -536,30 +572,38 @@ posRouter.post('/checkout', async (req: Request, res: Response) => {
     if (Array.isArray(installments) && installments.length > 0) {
       for (const inst of installments) {
         const isInst1 = inst.installmentNo === 1;
-        const isPaid = isInst1 ? (isCashPayment || inst.isPaidNow || false) : false;
+        // Only CASH (or explicitly paid non-bank) marks PAID immediately; BANK_TRANSFER awaits bank confirmation
+        const isPaid = isInst1 ? (isCashPayment || (Boolean(inst.isPaidNow) && inst.paymentMethod === 'CASH')) : false;
+        const isProvisionalBank = isInst1 && !isCashPayment && Boolean(proofImageUrl);
         if (isPaid) {
           initialPaid += Number(inst.amount);
         }
 
-        const qrString = `https://api.vietqr.io/image/970422-123456789-compact2.png?amount=${inst.amount}&addInfo=${encodeURIComponent(orderCode + ' D' + inst.installmentNo)}&accountName=TRUNG%20TAM%20SBR`;
+        const qrString = buildVietQrUrl(vietQrCfg, Number(inst.amount), `${orderCode} D${inst.installmentNo}`);
 
         installmentsData.push({
           installmentNo: inst.installmentNo,
           amount: inst.amount,
           dueDate: new Date(inst.dueDate),
           paidAt: isPaid ? new Date() : null,
-          paymentMethod: isPaid ? (isCashPayment && isInst1 ? PaymentMethod.CASH : (inst.paymentMethod || PaymentMethod.BANK_TRANSFER)) : null,
+          paymentMethod: isPaid
+            ? (isCashPayment && isInst1 ? PaymentMethod.CASH : (inst.paymentMethod || PaymentMethod.BANK_TRANSFER))
+            : (isInst1 && !isCashPayment ? PaymentMethod.BANK_TRANSFER : null),
           qrCodeString: qrString,
           proofImageUrl: isInst1 && !isCashPayment ? proofImageUrl : null,
           proofNote: isCashPayment && isInst1 ? `Thu tiền mặt tại quầy bởi ${effectiveCashierName}` : (isInst1 ? proofNote : null),
           transactionRef: isCashPayment && isInst1 ? cashReceiptNo : (isInst1 ? transactionRef : null),
           confirmedBy: isCashPayment && isInst1 ? effectiveCashierName : null,
+          isProvisionallyApproved: isProvisionalBank,
+          provisionalAt: isProvisionalBank ? new Date() : null,
           status: isPaid ? InstallmentStatus.PAID : InstallmentStatus.PENDING,
         });
       }
     } else {
-      const qrString = `https://api.vietqr.io/image/970422-123456789-compact2.png?amount=${finalTotal}&addInfo=${encodeURIComponent(orderCode)}&accountName=TRUNG%20TAM%20SBR`;
-      const isPaid = isCashPayment || Boolean(proofImageUrl);
+      const qrString = buildVietQrUrl(vietQrCfg, finalTotal, orderCode);
+      // Only CASH payment is marked PAID immediately; BANK_TRANSFER with proof is provisionally approved (PENDING until bank confirmed)
+      const isPaid = isCashPayment;
+      const isProvisionalBank = !isCashPayment && Boolean(proofImageUrl);
       if (isPaid) {
         initialPaid = finalTotal;
       }
@@ -572,9 +616,13 @@ posRouter.post('/checkout', async (req: Request, res: Response) => {
         paymentMethod: isCashPayment ? PaymentMethod.CASH : PaymentMethod.BANK_TRANSFER,
         qrCodeString: qrString,
         proofImageUrl: isCashPayment ? null : proofImageUrl,
-        proofNote: isCashPayment ? `Thu tiền mặt 100% tại quầy bởi ${effectiveCashierName}` : proofNote,
+        proofNote: isCashPayment
+          ? `Thu tiền mặt 100% tại quầy bởi ${effectiveCashierName}`
+          : (proofNote || (isProvisionalBank ? 'Đã đính kèm chứng từ chuyển khoản, hạch toán tạm chờ kế toán đối soát sao kê.' : null)),
         transactionRef: isCashPayment ? cashReceiptNo : transactionRef,
         confirmedBy: isCashPayment ? effectiveCashierName : null,
+        isProvisionallyApproved: isProvisionalBank,
+        provisionalAt: isProvisionalBank ? new Date() : null,
         status: isPaid ? InstallmentStatus.PAID : InstallmentStatus.PENDING,
       });
     }
@@ -582,13 +630,25 @@ posRouter.post('/checkout', async (req: Request, res: Response) => {
     const remainingDebt = Math.max(0, finalTotal - initialPaid);
     const paymentStatus = remainingDebt === 0 ? OrderStatus.PAID : OrderStatus.PARTIALLY_PAID;
 
+    // Resolve mainTeacherId from selected class if classId is supplied
+    let resolvedTeacherId: string | null = null;
+    if (classId) {
+      const selectedClass = await prisma.class.findUnique({
+        where: { id: classId },
+        select: { mainTeacherId: true },
+      });
+      if (selectedClass?.mainTeacherId) {
+        resolvedTeacherId = selectedClass.mainTeacherId;
+      }
+    }
+
     const newOrder = await prisma.$transaction(async (tx) => {
       const order = await tx.order.create({
         data: {
           orderCode,
           studentId: targetStudentId,
           branchId,
-          createdById: createdById || null,
+          createdById: createdById || req.user?.userId || null,
           cashierName: effectiveCashierName,
           totalTuitionFee,
           totalProductFee,
@@ -626,11 +686,14 @@ posRouter.post('/checkout', async (req: Request, res: Response) => {
       }
 
       if (courseId) {
+        const totalSess = selectedCourse?.totalSessions || 24;
+        const stdMonths = selectedCourse?.standardMonths || 3;
+        const maxM = selectedCourse?.maxMonths || 4;
         const activationDate = new Date();
         const stdDeadline = new Date(activationDate);
-        stdDeadline.setMonth(stdDeadline.getMonth() + 3);
+        stdDeadline.setMonth(stdDeadline.getMonth() + stdMonths);
         const maxExp = new Date(activationDate);
-        maxExp.setMonth(maxExp.getMonth() + 4);
+        maxExp.setMonth(maxExp.getMonth() + maxM);
 
         await tx.enrollment.create({
           data: {
@@ -638,8 +701,9 @@ posRouter.post('/checkout', async (req: Request, res: Response) => {
             orderId: order.id,
             courseId,
             currentClassId: classId || null,
-            totalSessions: 24,
-            remainingSessions: 24,
+            assignedTeacherId: resolvedTeacherId,
+            totalSessions: totalSess,
+            remainingSessions: totalSess,
             activationDate,
             standardDeadlineDate: stdDeadline,
             maxExpiredDate: maxExp,
@@ -651,20 +715,24 @@ posRouter.post('/checkout', async (req: Request, res: Response) => {
       if (comboId) {
         const comboItems = await tx.comboItem.findMany({
           where: { comboId },
+          include: { course: true },
           orderBy: { sequenceOrder: 'asc' },
         });
 
         for (const item of comboItems) {
           const isFirst = item.sequenceOrder === 1;
+          const totalSess = item.course?.totalSessions || 24;
+          const stdMonths = item.course?.standardMonths || 3;
+          const maxM = item.course?.maxMonths || 4;
           const activationDate = isFirst ? new Date() : null;
           let stdDeadline = null;
           let maxExp = null;
 
           if (isFirst) {
             stdDeadline = new Date(activationDate!);
-            stdDeadline.setMonth(stdDeadline.getMonth() + 3);
+            stdDeadline.setMonth(stdDeadline.getMonth() + stdMonths);
             maxExp = new Date(activationDate!);
-            maxExp.setMonth(maxExp.getMonth() + 4);
+            maxExp.setMonth(maxExp.getMonth() + maxM);
           }
 
           await tx.enrollment.create({
@@ -675,8 +743,9 @@ posRouter.post('/checkout', async (req: Request, res: Response) => {
               sequenceInCombo: item.sequenceOrder,
               courseId: item.courseId,
               currentClassId: isFirst ? classId || null : null,
-              totalSessions: 24,
-              remainingSessions: 24,
+              assignedTeacherId: isFirst ? resolvedTeacherId : null,
+              totalSessions: totalSess,
+              remainingSessions: totalSess,
               activationDate,
               standardDeadlineDate: stdDeadline,
               maxExpiredDate: maxExp,

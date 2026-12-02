@@ -2,6 +2,8 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '../../lib/prisma';
 import * as bcrypt from 'bcrypt';
 import * as jwt from 'jsonwebtoken';
+import { requireAuth, requireRoles } from '../../middlewares/auth.middleware';
+import { recordAuditLog } from '../../lib/audit';
 
 export const coreRouter = Router();
 
@@ -49,8 +51,45 @@ coreRouter.post('/auth/login', async (req: Request, res: Response) => {
   }
 });
 
+// 1.1 Change Own Password (Đổi mật khẩu cá nhân tự phục vụ)
+coreRouter.post('/auth/change-password', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const userId = req.user!.userId;
+    const { currentPassword, newPassword } = req.body;
+    if (!currentPassword || !newPassword || String(newPassword).length < 6) {
+      return res.status(400).json({ success: false, message: 'Vui lòng nhập mật khẩu hiện tại và mật khẩu mới (tối thiểu 6 ký tự)' });
+    }
+    const user = await prisma.user.findUnique({ where: { id: userId } });
+    if (!user) return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản' });
+
+    const valid = await bcrypt.compare(String(currentPassword), user.passwordHash);
+    if (!valid) {
+      return res.status(400).json({ success: false, message: 'Mật khẩu hiện tại không chính xác' });
+    }
+    const passwordHash = await bcrypt.hash(String(newPassword), 10);
+    await prisma.user.update({ where: { id: userId }, data: { passwordHash } });
+    await recordAuditLog({ req, action: 'CHANGE_PASSWORD', entity: 'User', entityId: userId });
+    return res.json({ success: true, message: 'Đổi mật khẩu thành công!' });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// 1.2 Get Audit Logs (Nhật ký thao tác hệ thống - Admin Only)
+coreRouter.get('/audit-logs', requireAuth, requireRoles('ADMIN'), async (req: Request, res: Response) => {
+  try {
+    const logs = await prisma.auditLog.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+    return res.json({ success: true, data: logs });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 // 2. Get Branches
-coreRouter.get('/branches', async (req: Request, res: Response) => {
+coreRouter.get('/branches', requireAuth, async (req: Request, res: Response) => {
   try {
     const branches = await prisma.branch.findMany({
       where: { status: 'ACTIVE' },
@@ -67,7 +106,7 @@ coreRouter.get('/branches', async (req: Request, res: Response) => {
 });
 
 // 3. Get System Configs
-coreRouter.get('/configs', async (req: Request, res: Response) => {
+coreRouter.get('/configs', requireAuth, async (req: Request, res: Response) => {
   try {
     const configs = await prisma.systemConfig.findMany();
     return res.json({ success: true, data: configs });
@@ -77,7 +116,7 @@ coreRouter.get('/configs', async (req: Request, res: Response) => {
 });
 
 // 3.1 Batch Seed Default Configs (Nạp 5 cấu hình chuẩn)
-coreRouter.post('/configs/seed-defaults', async (req: Request, res: Response) => {
+coreRouter.post('/configs/seed-defaults', requireAuth, requireRoles('ADMIN'), async (req: Request, res: Response) => {
   try {
     const defaultConfigs = [
       { key: 'NEW_STUDENT_BONUS', value: '200000', category: 'PAYROLL', description: 'Định mức thưởng Học viên Mới cho Giáo viên/Sale' },
@@ -104,6 +143,7 @@ const DEFAULT_MODULE_NAMES: Record<string, string> = {
   DASHBOARD: 'Dashboard Thống Kê',
   POS: 'Thu Ngân POS',
   RECEIPTS: 'Duyệt Chứng Từ',
+  CASHBOOK: 'Sổ Quỹ Thu Chi',
   ACADEMIC: 'Giáo Vụ',
   PAYROLL: 'Bảng Lương',
   MOBILE: 'App Giáo Viên',
@@ -112,8 +152,8 @@ const DEFAULT_MODULE_NAMES: Record<string, string> = {
 };
 
 const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
-  ADMIN: ['DASHBOARD', 'ADMIN', 'POS', 'RECEIPTS', 'ACADEMIC', 'PAYROLL', 'MOBILE', 'CRM'],
-  ACCOUNTANT: ['DASHBOARD', 'POS', 'RECEIPTS', 'PAYROLL'],
+  ADMIN: ['DASHBOARD', 'ADMIN', 'POS', 'RECEIPTS', 'CASHBOOK', 'ACADEMIC', 'PAYROLL', 'MOBILE', 'CRM'],
+  ACCOUNTANT: ['DASHBOARD', 'POS', 'RECEIPTS', 'CASHBOOK', 'PAYROLL'],
   ACADEMIC_AFFAIRS: ['DASHBOARD', 'ACADEMIC', 'CRM'],
   SALE: ['DASHBOARD', 'CRM', 'POS'],
   TEACHER: ['DASHBOARD', 'MOBILE'],
@@ -163,7 +203,7 @@ coreRouter.get('/branding', async (req: Request, res: Response) => {
 });
 
 // 3.3 Update System Branding & Appearance (including Module Names)
-coreRouter.put('/branding', async (req: Request, res: Response) => {
+coreRouter.put('/branding', requireAuth, requireRoles('ADMIN'), async (req: Request, res: Response) => {
   try {
     const {
       systemName,
@@ -207,7 +247,7 @@ coreRouter.put('/branding', async (req: Request, res: Response) => {
 });
 
 // 3.4 Get System Permissions (Phân quyền vai trò & tài khoản)
-coreRouter.get('/permissions', async (req: Request, res: Response) => {
+coreRouter.get('/permissions', requireAuth, async (req: Request, res: Response) => {
   try {
     const configs = await prisma.systemConfig.findMany({
       where: { key: { in: ['SYSTEM_ROLE_PERMISSIONS', 'SYSTEM_USER_PERMISSIONS'] } },
@@ -236,7 +276,7 @@ coreRouter.get('/permissions', async (req: Request, res: Response) => {
 });
 
 // 3.5 Update Role Permissions Matrix (Cập nhật ma trận phân quyền vai trò)
-coreRouter.put('/permissions/roles', async (req: Request, res: Response) => {
+coreRouter.put('/permissions/roles', requireAuth, requireRoles('ADMIN'), async (req: Request, res: Response) => {
   try {
     const { rolePermissions } = req.body;
     if (!rolePermissions || typeof rolePermissions !== 'object') {
@@ -256,7 +296,7 @@ coreRouter.put('/permissions/roles', async (req: Request, res: Response) => {
 });
 
 // 3.6 Update User Specific Permissions (Cấp quyền chi tiết cho từng tài khoản)
-coreRouter.put('/permissions/users/:userId', async (req: Request, res: Response) => {
+coreRouter.put('/permissions/users/:userId', requireAuth, requireRoles('ADMIN'), async (req: Request, res: Response) => {
   try {
     const { userId } = req.params;
     const { modules } = req.body; // array of module keys or null to reset to role default
@@ -291,7 +331,7 @@ coreRouter.put('/permissions/users/:userId', async (req: Request, res: Response)
 });
 
 // 4. Get Users / Teachers
-coreRouter.get('/users', async (req: Request, res: Response) => {
+coreRouter.get('/users', requireAuth, async (req: Request, res: Response) => {
   try {
     const { role } = req.query;
     const users = await prisma.user.findMany({
@@ -316,7 +356,7 @@ coreRouter.get('/users', async (req: Request, res: Response) => {
 });
 
 // 5. Create / Update User (Quản trị nhân sự)
-coreRouter.post('/users', async (req: Request, res: Response) => {
+coreRouter.post('/users', requireAuth, requireRoles('ADMIN'), async (req: Request, res: Response) => {
   try {
     const { branchId, role, fullName, email, phone, password, contractType, baseSalary, hourlyTeachingRate } = req.body;
     const passwordHash = await bcrypt.hash(password || '123456', 10);
@@ -356,7 +396,7 @@ coreRouter.post('/users', async (req: Request, res: Response) => {
 });
 
 // 5.1 Update User Details & Role (Điều chỉnh vai trò / cơ sở nhân sự)
-coreRouter.put('/users/:id', async (req: Request, res: Response) => {
+coreRouter.put('/users/:id', requireAuth, requireRoles('ADMIN'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { role, branchId, fullName, phone, status, contractType, baseSalary, hourlyTeachingRate } = req.body;
@@ -397,7 +437,7 @@ coreRouter.put('/users/:id', async (req: Request, res: Response) => {
 });
 
 // 5.2 Reset Password for User (Đặt lại mật khẩu cho tài khoản)
-coreRouter.post('/users/:id/reset-password', async (req: Request, res: Response) => {
+coreRouter.post('/users/:id/reset-password', requireAuth, requireRoles('ADMIN'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { newPassword } = req.body;
@@ -421,7 +461,7 @@ coreRouter.post('/users/:id/reset-password', async (req: Request, res: Response)
 });
 
 // 6. Create Branch (Quản trị cơ sở)
-coreRouter.post('/branches', async (req: Request, res: Response) => {
+coreRouter.post('/branches', requireAuth, requireRoles('ADMIN'), async (req: Request, res: Response) => {
   try {
     const { code, name, address, gpsLatitude, gpsLongitude, gpsRadiusMeters } = req.body;
     const branch = await prisma.branch.create({
@@ -441,7 +481,7 @@ coreRouter.post('/branches', async (req: Request, res: Response) => {
 });
 
 // 7. Update System Config (Cấu hình tham số hệ thống)
-coreRouter.put('/configs/:key', async (req: Request, res: Response) => {
+coreRouter.put('/configs/:key', requireAuth, requireRoles('ADMIN'), async (req: Request, res: Response) => {
   try {
     const { key } = req.params;
     const { value, description, category } = req.body;
@@ -467,7 +507,7 @@ coreRouter.put('/configs/:key', async (req: Request, res: Response) => {
 });
 
 // 8. Delete System Config
-coreRouter.delete('/configs/:key', async (req: Request, res: Response) => {
+coreRouter.delete('/configs/:key', requireAuth, requireRoles('ADMIN'), async (req: Request, res: Response) => {
   try {
     const { key } = req.params;
     await prisma.systemConfig.delete({
@@ -480,7 +520,7 @@ coreRouter.delete('/configs/:key', async (req: Request, res: Response) => {
 });
 
 // 8. System Dashboard Overview (Thống kê quản trị tổng quan)
-coreRouter.get('/stats', async (req: Request, res: Response) => {
+coreRouter.get('/stats', requireAuth, async (req: Request, res: Response) => {
   try {
     const [userCount, studentCount, orderCount, classCount] = await Promise.all([
       prisma.user.count(),

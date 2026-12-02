@@ -24,11 +24,13 @@ import {
   X,
   ChevronLeft,
   ChevronRight,
+  KeyRound,
 } from 'lucide-react';
+import { API_BASE_URL } from './config/api';
 import { useBranding } from './context/BrandingContext';
 
 export function App() {
-  const { branding, hasModuleAccess } = useBranding();
+  const { branding, hasModuleAccess, refreshBranding } = useBranding();
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [token, setToken] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'DASHBOARD' | 'ADMIN' | 'POS' | 'RECEIPTS' | 'CASHBOOK' | 'ACADEMIC' | 'PAYROLL' | 'MOBILE' | 'CRM'>('DASHBOARD');
@@ -36,6 +38,49 @@ export function App() {
     return localStorage.getItem('ems_sidebar_collapsed') === 'true';
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
+
+  // Self-service Change Password modal state
+  const [showChangePassModal, setShowChangePassModal] = useState(false);
+  const [curPassword, setCurPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [passMsg, setPassMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [changingPass, setChangingPass] = useState(false);
+
+  const handleChangeOwnPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPassMsg(null);
+    if (newPassword.length < 6) {
+      setPassMsg({ type: 'error', text: 'Mật khẩu mới phải có ít nhất 6 ký tự' });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPassMsg({ type: 'error', text: 'Xác nhận mật khẩu mới không khớp' });
+      return;
+    }
+    try {
+      setChangingPass(true);
+      const res = await fetch(`${API_BASE_URL}/api/core/auth/change-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword: curPassword, newPassword }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setPassMsg({ type: 'success', text: data.message || 'Đổi mật khẩu thành công!' });
+        setCurPassword('');
+        setNewPassword('');
+        setConfirmPassword('');
+        setTimeout(() => setShowChangePassModal(false), 1200);
+      } else {
+        setPassMsg({ type: 'error', text: data.message || 'Đổi mật khẩu thất bại' });
+      }
+    } catch (err: any) {
+      setPassMsg({ type: 'error', text: err.message });
+    } finally {
+      setChangingPass(false);
+    }
+  };
 
   const toggleSidebar = () => {
     setIsSidebarCollapsed((prev) => {
@@ -160,6 +205,7 @@ export function App() {
   const handleLoginSuccess = (user: any, authToken: string) => {
     setCurrentUser(user);
     setToken(authToken);
+    refreshBranding();
     if (hasModuleAccess(user, 'DASHBOARD')) {
       setActiveTab('DASHBOARD');
     } else if (user.role === 'ADMIN') {
@@ -375,14 +421,24 @@ export function App() {
                   </span>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={handleLogout}
-                title="Đăng xuất"
-                className="p-2 rounded-xl text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer shrink-0"
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => { setPassMsg(null); setShowChangePassModal(true); }}
+                  title="Đổi mật khẩu"
+                  className="p-2 rounded-xl text-slate-400 hover:text-indigo-300 hover:bg-indigo-500/10 transition cursor-pointer"
+                >
+                  <KeyRound className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  title="Đăng xuất"
+                  className="p-2 rounded-xl text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           ) : (
             <div className="flex flex-col items-center gap-2">
@@ -425,6 +481,48 @@ export function App() {
           {branding.systemName} • {branding.systemSlogan} • Đang đăng nhập: {currentUser.fullName} ({roleNameMap[currentUser.role] || currentUser.role})
         </footer>
       </div>
+
+      {/* Modal Đổi Mật Khẩu Cá Nhân */}
+      {showChangePassModal && (
+        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+            <div className="flex items-center justify-between border-b pb-3">
+              <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
+                <KeyRound className="w-5 h-5 text-indigo-600" />
+                Đổi Mật Khẩu Cá Nhân
+              </h3>
+              <button type="button" onClick={() => setShowChangePassModal(false)} className="text-slate-400 hover:text-slate-600">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {passMsg && (
+              <div className={`p-3 rounded-xl text-xs font-medium ${passMsg.type === 'success' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200'}`}>
+                {passMsg.text}
+              </div>
+            )}
+            <form onSubmit={handleChangeOwnPassword} className="space-y-3 text-sm">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Mật khẩu hiện tại</label>
+                <input type="password" required value={curPassword} onChange={(e) => setCurPassword(e.target.value)} className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Mật khẩu mới (tối thiểu 6 ký tự)</label>
+                <input type="password" required minLength={6} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Nhập lại mật khẩu mới</label>
+                <input type="password" required minLength={6} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setShowChangePassModal(false)} className="px-4 py-2 rounded-xl border text-xs font-semibold text-slate-600 hover:bg-slate-50">Hủy</button>
+                <button type="submit" disabled={changingPass} className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 disabled:opacity-50">
+                  {changingPass ? 'Đang xử lý...' : 'Xác Nhận Đổi Mật Khẩu'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

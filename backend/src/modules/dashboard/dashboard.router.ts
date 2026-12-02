@@ -1,8 +1,10 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../../lib/prisma';
 import { EnrollmentStatus, OrderStatus, InstallmentStatus } from '@prisma/client';
+import { requireAuth, requireRoles } from '../../middlewares/auth.middleware';
 
 export const dashboardRouter = Router();
+dashboardRouter.use(requireAuth);
 
 interface DateRange {
   start: Date;
@@ -229,7 +231,9 @@ dashboardRouter.get('/metrics', async (req: Request, res: Response) => {
         createdAt: true,
         branchId: true,
         createdById: true,
-        items: { select: { itemType: true, totalPrice: true } },
+        cashierName: true,
+        studentId: true,
+        items: { select: { itemType: true, referenceId: true, totalPrice: true } },
       },
     });
 
@@ -491,13 +495,29 @@ dashboardRouter.get('/metrics', async (req: Request, res: Response) => {
     let kyNangRevenue = 0;
     let productRevenue = 0;
 
+    const allCoursesForLookup = await prisma.course.findMany({ select: { id: true, subjectType: true } });
+    const courseSubjectMap = new Map(allCoursesForLookup.map((c) => [c.id, c.subjectType]));
+
     for (const order of currentOrders) {
+      const orderPaid = Number(order.paidAmount);
+      const orderGross = order.items.reduce((s, it) => s + Number(it.totalPrice), 0);
+      const paidRatio = orderGross > 0 ? orderPaid / orderGross : 0;
+
       for (const item of order.items) {
-        const val = Number(item.totalPrice);
+        const val = Math.round(Number(item.totalPrice) * paidRatio);
         if (item.itemType === 'PRODUCT') {
           productCount++;
           productRevenue += val;
-        } else if (item.itemType === 'COURSE' || item.itemType === 'COMBO') {
+        } else if (item.itemType === 'COURSE') {
+          const subj = courseSubjectMap.get(item.referenceId);
+          if (subj === 'KY_NANG_SONG') {
+            kyNangCount++;
+            kyNangRevenue += val;
+          } else {
+            toanCount++;
+            toanRevenue += val;
+          }
+        } else if (item.itemType === 'COMBO') {
           toanCount++;
           toanRevenue += val;
         }
@@ -641,25 +661,61 @@ dashboardRouter.get('/metrics', async (req: Request, res: Response) => {
       const staffTargetRev = st ? Number(st.targetRevenue) : 0;
       const staffTargetNew = st ? Number(st.targetNewStudents) : 0;
 
-      // Actual revenue for this staff in period
+      // Actual revenue for this staff in period (match by createdById or cashierName)
       const staffOrders = currentOrders.filter(
-        (o) => o.createdById === staff.id
+        (o) => o.createdById === staff.id || (!o.createdById && o.cashierName === staff.fullName)
       );
       const staffActualRev = staffOrders.reduce((sum, o) => sum + Number(o.paidAmount), 0);
 
-      // Actual new students for this staff in period
-      const staffNewEnr = await prisma.enrollment.count({
-        where: {
-          createdAt: { gte: start, lte: end },
-          OR: [
-            { assignedTeacherId: staff.id },
-            { currentClass: { mainTeacherId: staff.id } },
-          ],
-        },
-      });
+      // Actual new students for this staff in period:
+      // 1) Unique students from paid POS orders containing COURSE/COMBO created by this staff
+      const newStudentIds = new Set<string>();
+      for (const o of staffOrders) {
+        if (Number(o.paidAmount) > 0 && o.items.some((it) => it.itemType === 'COURSE' || it.itemType === 'COMBO')) {
+          newStudentIds.add(o.studentId);
+        }
+      }
 
+      // 2) For TEACHER: also include enrollments assigned to this teacher
+      if (staff.role === 'TEACHER') {
+        const teacherNewEnrs = await prisma.enrollment.findMany({
+          where: {
+            createdAt: { gte: start, lte: end },
+            OR: [
+              { assignedTeacherId: staff.id },
+              { currentClass: { mainTeacherId: staff.id } },
+            ],
+          },
+          select: { studentId: true },
+        });
+        teacherNewEnrs.forEach((e) => newStudentIds.add(e.studentId));
+      } else if (staff.role === 'SALE') {
+        // Also count leads converted by this Sale if they didn't create the POS order directly
+        const convertedLeads = await prisma.lead.findMany({
+          where: {
+            assignedUserId: staff.id,
+            status: 'CONVERTED',
+            createdAt: { gte: start, lte: end },
+          },
+          select: { convertedStudentId: true },
+        });
+        convertedLeads.forEach((l) => {
+          if (l.convertedStudentId) newStudentIds.add(l.convertedStudentId);
+        });
+      }
+
+      const staffNewCount = newStudentIds.size;
       const revRate = staffTargetRev > 0 ? Math.round((staffActualRev / staffTargetRev) * 100) : 0;
-      const newRate = staffTargetNew > 0 ? Math.round((staffNewEnr / staffTargetNew) * 100) : 0;
+      const newRate = staffTargetNew > 0 ? Math.round((staffNewCount / staffTargetNew) * 100) : 0;
+
+      let overallRate = 0;
+      if (staffTargetRev > 0 && staffTargetNew > 0) {
+        overallRate = Math.round((revRate + newRate) / 2);
+      } else if (staffTargetRev > 0) {
+        overallRate = revRate;
+      } else if (staffTargetNew > 0) {
+        overallRate = newRate;
+      }
 
       staffLeaderboard.push({
         userId: staff.id,
@@ -670,9 +726,9 @@ dashboardRouter.get('/metrics', async (req: Request, res: Response) => {
         actualRevenue: staffActualRev,
         revenueRate: revRate,
         targetNewStudents: staffTargetNew,
-        actualNewStudents: staffNewEnr,
+        actualNewStudents: staffNewCount,
         newStudentsRate: newRate,
-        overallRate: Math.round((revRate + newRate) / 2),
+        overallRate,
       });
     }
 
@@ -746,7 +802,7 @@ dashboardRouter.get('/metrics', async (req: Request, res: Response) => {
  * PUT /api/dashboard/targets
  * Quick configuration of monthly revenue & new students target
  */
-dashboardRouter.put('/targets', async (req: Request, res: Response) => {
+dashboardRouter.put('/targets', requireRoles('ADMIN', 'ACCOUNTANT', 'ACADEMIC_AFFAIRS'), async (req: Request, res: Response) => {
   try {
     const { targetRevenue, targetNewStudents, isTeacherTarget } = req.body;
     const revKey = isTeacherTarget ? 'TARGET_REVENUE_TEACHER_MONTHLY' : 'TARGET_REVENUE_MONTHLY';
@@ -875,7 +931,7 @@ dashboardRouter.get('/staff-targets', async (req: Request, res: Response) => {
  * POST /api/dashboard/staff-targets/batch
  * Batch set or update monthly targets for multiple employees
  */
-dashboardRouter.post('/staff-targets/batch', async (req: Request, res: Response) => {
+dashboardRouter.post('/staff-targets/batch', requireRoles('ADMIN', 'ACCOUNTANT', 'ACADEMIC_AFFAIRS'), async (req: Request, res: Response) => {
   try {
     const { month, year, targets } = req.body;
     const m = Number(month);

@@ -113,9 +113,12 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
   const refreshBranding = async () => {
     try {
       setLoading(true);
+      const hasToken = Boolean(localStorage.getItem('ems_token'));
       const [brandingRes, permsRes] = await Promise.all([
         fetch(`${API_BASE_URL}/api/core/branding`).then((r) => r.json()).catch(() => ({ success: false })),
-        fetch(`${API_BASE_URL}/api/core/permissions`).then((r) => r.json()).catch(() => ({ success: false })),
+        hasToken
+          ? fetch(`${API_BASE_URL}/api/core/permissions`).then((r) => r.json()).catch(() => ({ success: false }))
+          : Promise.resolve({ success: false }),
       ]);
 
       if (brandingRes.success && brandingRes.data) {

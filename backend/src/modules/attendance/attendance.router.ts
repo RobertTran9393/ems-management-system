@@ -2,8 +2,10 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '../../lib/prisma';
 import { AttendanceStatus, AttendanceType } from '@prisma/client';
 import { eventBus, DomainEvent } from '../../events/event-bus';
+import { requireAuth, requireRoles } from '../../middlewares/auth.middleware';
 
 export const attendanceRouter = Router();
+attendanceRouter.use(requireAuth, requireRoles('ADMIN', 'ACADEMIC_AFFAIRS', 'TEACHER'));
 
 // Haversine Formula: Calculate distance between two GPS coordinates in meters
 function calculateGpsDistanceMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
@@ -24,17 +26,31 @@ function calculateGpsDistanceMeters(lat1: number, lon1: number, lat2: number, lo
 // 1. Get Teacher's Sessions for Day/Week (Mobile Screen 1)
 attendanceRouter.get('/sessions', async (req: Request, res: Response) => {
   try {
-    const { teacherId, date } = req.query;
-    const targetDate = date ? new Date(String(date)) : new Date();
-    targetDate.setHours(0, 0, 0, 0);
+    const { teacherId, date, classId } = req.query;
+    const where: any = {};
 
-    const nextDate = new Date(targetDate);
-    nextDate.setDate(nextDate.getDate() + 1);
+    if (teacherId) {
+      where.teacherId = String(teacherId);
+    } else if (req.user?.role === 'TEACHER') {
+      where.teacherId = req.user.userId;
+    }
+
+    if (classId && classId !== 'all') {
+      where.classId = String(classId);
+    }
+
+    if (date) {
+      const targetDate = new Date(String(date));
+      if (!isNaN(targetDate.getTime())) {
+        targetDate.setHours(0, 0, 0, 0);
+        const nextDate = new Date(targetDate);
+        nextDate.setDate(nextDate.getDate() + 1);
+        where.sessionDate = { gte: targetDate, lt: nextDate };
+      }
+    }
 
     const sessions = await prisma.classSession.findMany({
-      where: {
-        teacherId: teacherId ? String(teacherId) : undefined,
-      },
+      where,
       include: {
         class: {
           include: {
@@ -48,7 +64,7 @@ attendanceRouter.get('/sessions', async (req: Request, res: Response) => {
         },
         attendances: { include: { student: true } },
       },
-      orderBy: { sessionDate: 'asc' },
+      orderBy: [{ sessionDate: 'asc' }, { sessionNumber: 'asc' }],
     });
 
     return res.json({ success: true, data: sessions });
@@ -140,9 +156,20 @@ attendanceRouter.post('/sessions/:id/submit-attendance', async (req: Request, re
       });
     }
 
-    // Process attendance records inside transaction
+    // Process attendance records inside transaction (idempotent: compute exact delta if editing existing attendance!)
     await prisma.$transaction(async (tx) => {
       for (const rec of records) {
+        const prevAtt = await tx.attendance.findUnique({
+          where: {
+            classSessionId_studentId: {
+              classSessionId: id,
+              studentId: rec.studentId,
+            },
+          },
+        });
+        const prevStatus = prevAtt?.status || null;
+        const newStatus = rec.status as AttendanceStatus;
+
         await tx.attendance.upsert({
           where: {
             classSessionId_studentId: {
@@ -151,7 +178,7 @@ attendanceRouter.post('/sessions/:id/submit-attendance', async (req: Request, re
             },
           },
           update: {
-            status: rec.status as AttendanceStatus,
+            status: newStatus,
             attendanceType: (rec.attendanceType as AttendanceType) || AttendanceType.REGULAR,
             teacherComment: rec.teacherComment,
             zaloZnsSent: true,
@@ -160,34 +187,47 @@ attendanceRouter.post('/sessions/:id/submit-attendance', async (req: Request, re
             classSessionId: id,
             studentId: rec.studentId,
             enrollmentId: rec.enrollmentId,
-            status: rec.status as AttendanceStatus,
+            status: newStatus,
             attendanceType: (rec.attendanceType as AttendanceType) || AttendanceType.REGULAR,
             teacherComment: rec.teacherComment,
             zaloZnsSent: true,
           },
         });
 
-        // Update enrollment session counts
+        // Update enrollment session counts ONLY by exact net delta (prevStatus -> newStatus)
         const enrollment = await tx.enrollment.findUnique({ where: { id: rec.enrollmentId } });
-        if (enrollment) {
-          if (rec.status === AttendanceStatus.PRESENT || rec.status === AttendanceStatus.ABSENT_UNEXCUSED) {
-            // Deduct 1 session
-            const newAttended = enrollment.attendedSessions + (rec.status === AttendanceStatus.PRESENT ? 1 : 0);
-            const newRemaining = Math.max(0, enrollment.remainingSessions - 1);
+        if (enrollment && prevStatus !== newStatus) {
+          let attendedDelta = 0;
+          let remainingDelta = 0;
+          let makeupDelta = 0;
 
+          // Reverse previous status effect
+          if (prevStatus === AttendanceStatus.PRESENT) {
+            attendedDelta -= 1;
+            remainingDelta += 1;
+          } else if (prevStatus === AttendanceStatus.ABSENT_UNEXCUSED) {
+            remainingDelta += 1;
+          } else if (prevStatus === AttendanceStatus.ABSENT_EXCUSED) {
+            makeupDelta -= 1;
+          }
+
+          // Apply new status effect
+          if (newStatus === AttendanceStatus.PRESENT) {
+            attendedDelta += 1;
+            remainingDelta -= 1;
+          } else if (newStatus === AttendanceStatus.ABSENT_UNEXCUSED) {
+            remainingDelta -= 1;
+          } else if (newStatus === AttendanceStatus.ABSENT_EXCUSED) {
+            makeupDelta += 1;
+          }
+
+          if (attendedDelta !== 0 || remainingDelta !== 0 || makeupDelta !== 0) {
             await tx.enrollment.update({
               where: { id: rec.enrollmentId },
               data: {
-                attendedSessions: newAttended,
-                remainingSessions: newRemaining,
-              },
-            });
-          } else if (rec.status === AttendanceStatus.ABSENT_EXCUSED) {
-            // Does not deduct session, add to makeup queue
-            await tx.enrollment.update({
-              where: { id: rec.enrollmentId },
-              data: {
-                makeupPendingSessions: { increment: 1 },
+                attendedSessions: Math.max(0, enrollment.attendedSessions + attendedDelta),
+                remainingSessions: Math.max(0, enrollment.remainingSessions + remainingDelta),
+                makeupPendingSessions: Math.max(0, enrollment.makeupPendingSessions + makeupDelta),
               },
             });
           }

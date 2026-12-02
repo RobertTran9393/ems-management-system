@@ -1,7 +1,9 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../../lib/prisma';
+import { requireAuth, requireRoles } from '../../middlewares/auth.middleware';
 
 export const inventoryRouter = Router();
+inventoryRouter.use(requireAuth);
 
 // 1. Get Products with branch stock
 inventoryRouter.get('/products', async (req: Request, res: Response) => {
@@ -21,22 +23,37 @@ inventoryRouter.get('/products', async (req: Request, res: Response) => {
   }
 });
 
-// 2. Adjust Stock
-inventoryRouter.post('/adjust', async (req: Request, res: Response) => {
+// 2. Adjust Stock (chặn trừ tồn kho về số âm!)
+inventoryRouter.post('/adjust', requireRoles('ADMIN', 'ACCOUNTANT', 'ACADEMIC_AFFAIRS'), async (req: Request, res: Response) => {
   try {
     const { branchId, productId, changeQty, actionType, referenceId } = req.body;
+    const delta = Number(changeQty);
+    if (isNaN(delta) || delta === 0) {
+      return res.status(400).json({ success: false, message: 'Số lượng điều chỉnh kho không hợp lệ' });
+    }
+
+    const existing = await prisma.branchStock.findUnique({
+      where: { branchId_productId: { branchId, productId } },
+    });
+    const currentQty = existing?.quantity || 0;
+    if (currentQty + delta < 0) {
+      return res.status(400).json({
+        success: false,
+        message: `Không đủ tồn kho để xuất! Tồn hiện tại: ${currentQty}, yêu cầu xuất: ${Math.abs(delta)}`,
+      });
+    }
 
     const stock = await prisma.branchStock.upsert({
       where: { branchId_productId: { branchId, productId } },
-      update: { quantity: { increment: Number(changeQty) } },
-      create: { branchId, productId, quantity: Number(changeQty) },
+      update: { quantity: { increment: delta } },
+      create: { branchId, productId, quantity: Math.max(0, delta) },
     });
 
     await prisma.inventoryLog.create({
       data: {
         branchId,
         productId,
-        changeQty: Number(changeQty),
+        changeQty: delta,
         actionType: actionType || 'ADJUSTMENT',
         referenceId,
       },
@@ -49,7 +66,7 @@ inventoryRouter.post('/adjust', async (req: Request, res: Response) => {
 });
 
 // 3. Create Product (Thêm sản phẩm / giáo trình / giáo cụ)
-inventoryRouter.post('/products', async (req: Request, res: Response) => {
+inventoryRouter.post('/products', requireRoles('ADMIN', 'ACCOUNTANT', 'ACADEMIC_AFFAIRS'), async (req: Request, res: Response) => {
   try {
     const { sku, name, unit, costPrice, sellingPrice, initialQty, branchId } = req.body;
     const product = await prisma.product.create({
@@ -88,7 +105,7 @@ inventoryRouter.post('/products', async (req: Request, res: Response) => {
 });
 
 // 4. Update Product (Cập nhật giá bán, giá vốn, thông tin sản phẩm)
-inventoryRouter.put('/products/:id', async (req: Request, res: Response) => {
+inventoryRouter.put('/products/:id', requireRoles('ADMIN', 'ACCOUNTANT', 'ACADEMIC_AFFAIRS'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { name, unit, costPrice, sellingPrice, status } = req.body;
@@ -110,7 +127,7 @@ inventoryRouter.put('/products/:id', async (req: Request, res: Response) => {
 });
 
 // 5. Inactivate / Delete Product
-inventoryRouter.delete('/products/:id', async (req: Request, res: Response) => {
+inventoryRouter.delete('/products/:id', requireRoles('ADMIN', 'ACCOUNTANT', 'ACADEMIC_AFFAIRS'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     await prisma.product.update({
@@ -124,7 +141,7 @@ inventoryRouter.delete('/products/:id', async (req: Request, res: Response) => {
 });
 
 // 6. Set Opening Stock Balance (Khai báo Tồn Kho Đầu Kỳ)
-inventoryRouter.post('/opening-stock', async (req: Request, res: Response) => {
+inventoryRouter.post('/opening-stock', requireRoles('ADMIN', 'ACCOUNTANT', 'ACADEMIC_AFFAIRS'), async (req: Request, res: Response) => {
   try {
     const { branchId, items, notes } = req.body;
     if (!branchId || !items || !Array.isArray(items) || items.length === 0) {

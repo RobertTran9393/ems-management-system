@@ -24,9 +24,11 @@ import {
   Tag,
   Clock,
   Trash2,
+  Download,
 } from 'lucide-react';
 import { API_BASE_URL } from '../config/api';
 import { PrintableFundVoucherModal, type FundVoucherData } from './PrintableFundVoucherModal';
+import { exportToExcelCsv } from '../utils/exportCsv';
 
 export const CashBookScreen: React.FC = () => {
   const [branches, setBranches] = useState<any[]>([]);
@@ -378,6 +380,30 @@ export const CashBookScreen: React.FC = () => {
           >
             <DollarSign className="w-4 h-4" />
             <span>Tạm Ứng Lương</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const headers = ['Mã Chứng Từ', 'Loại', 'Danh Mục', 'Ngày', 'Chi Nhánh', 'Người Nhận / Nộp', 'Hình Thức', 'Số Tiền (VNĐ)', 'Nội Dung', 'Người Duyệt'];
+              const rows = transactions.map((t) => [
+                t.code,
+                t.type === 'RECEIPT' ? 'Phiếu Thu' : 'Phiếu Chi',
+                t.category,
+                t.transactionDate ? new Date(t.transactionDate).toLocaleDateString('vi-VN') : '',
+                t.branch?.name || '',
+                t.recipientName,
+                t.paymentMethod === 'CASH' ? 'Tiền mặt' : 'Chuyển khoản',
+                t.type === 'RECEIPT' ? Number(t.amount) : -Number(t.amount),
+                t.description,
+                t.approvedBy || '',
+              ]);
+              exportToExcelCsv(`So_Quy_Thu_Chi_${filterMonth}_${filterYear}.csv`, headers, rows);
+            }}
+            className="px-3 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
+          >
+            <Download className="w-4 h-4 text-emerald-600" />
+            <span>Xuất Excel</span>
           </button>
         </div>
       </div>

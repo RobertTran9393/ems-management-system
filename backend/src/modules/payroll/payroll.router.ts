@@ -1,8 +1,11 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../../lib/prisma';
 import { PayrollStatus, ContractType, AllowanceType, EnrollmentStatus, PaymentMethod } from '@prisma/client';
+import { requireAuth, requireRoles } from '../../middlewares/auth.middleware';
+import { recordAuditLog } from '../../lib/audit';
 
 export const payrollRouter = Router();
+payrollRouter.use(requireAuth);
 
 // 1. Get Payroll List for a Month/Year (Wireframe 3 - Nửa Trên)
 payrollRouter.get('/', async (req: Request, res: Response) => {
@@ -54,7 +57,7 @@ payrollRouter.get('/', async (req: Request, res: Response) => {
 });
 
 // 2. Calculate / Generate Payroll for all teachers in month (Wireframe 3 Calculation Engine)
-payrollRouter.post('/calculate', async (req: Request, res: Response) => {
+payrollRouter.post('/calculate', requireRoles('ADMIN', 'ACCOUNTANT'), async (req: Request, res: Response) => {
   try {
     const { month = 10, year = 2026 } = req.body;
 
@@ -86,6 +89,25 @@ payrollRouter.post('/calculate', async (req: Request, res: Response) => {
     const results = [];
 
     for (const staff of staffMembers) {
+      // Guard: Never overwrite APPROVED or PAID payrolls (preserve finalized accounting!)
+      const existingPayroll = await prisma.payroll.findUnique({
+        where: { userId_month_year: { userId: staff.id, month: m, year: y } },
+        include: { items: true, user: true },
+      });
+      if (existingPayroll && (existingPayroll.status === PayrollStatus.PAID || existingPayroll.status === PayrollStatus.APPROVED)) {
+        results.push(existingPayroll);
+        continue;
+      }
+
+      // Preserve any manually added items from an existing DRAFT payroll
+      const existingManualItems = (existingPayroll?.items || []).filter(
+        (it) =>
+          !it.allowanceConfigId &&
+          it.title !== 'Tạm ứng lương đã nhận trong tháng' &&
+          !it.note?.startsWith('Tự động') &&
+          it.note !== 'Phụ cấp cố định hàng tháng'
+      );
+
       let totalTeachingHours = 0;
       let totalAdminHours = 0;
       let workingSalary = 0;
@@ -396,6 +418,20 @@ payrollRouter.post('/calculate', async (req: Request, res: Response) => {
         });
       }
 
+      // Re-attach preserved manual items for DRAFT payroll
+      for (const manual of existingManualItems) {
+        const amt = Number(manual.amount);
+        if (manual.isDeduction) totalDeductions += amt;
+        else totalAllowances += amt;
+        allowanceItems.push({
+          allowanceConfigId: null,
+          title: manual.title,
+          amount: amt,
+          isDeduction: manual.isDeduction,
+          note: manual.note,
+        });
+      }
+
       const netSalary = Math.max(0, workingSalary + newStudentBonusAmount + onTimeLevelupBonusAmount + totalAllowances - totalDeductions);
 
       // Upsert payroll
@@ -468,10 +504,18 @@ payrollRouter.post('/calculate', async (req: Request, res: Response) => {
 });
 
 // 3. Add Custom Allowance / Deduction Item to Payroll (Wireframe 3 - Nút Thêm Phụ Cấp)
-payrollRouter.post('/:id/items', async (req: Request, res: Response) => {
+payrollRouter.post('/:id/items', requireRoles('ADMIN', 'ACCOUNTANT'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { title, amount, isDeduction = false, note } = req.body;
+
+    const existingP = await prisma.payroll.findUnique({ where: { id } });
+    if (!existingP) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy bảng lương' });
+    }
+    if (existingP.status === PayrollStatus.PAID) {
+      return res.status(400).json({ success: false, message: 'Không thể chỉnh sửa bảng lương đã chi trả!' });
+    }
 
     const item = await prisma.payrollItem.create({
       data: {
@@ -514,13 +558,21 @@ payrollRouter.post('/:id/items', async (req: Request, res: Response) => {
 });
 
 // 4. Approve & Send Payslip to Teacher App (Wireframe 3 - Duyệt & Gửi Phiếu Lương)
-payrollRouter.patch('/:id/approve', async (req: Request, res: Response) => {
+payrollRouter.patch('/:id/approve', requireRoles('ADMIN', 'ACCOUNTANT'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const payroll = await prisma.payroll.update({
       where: { id },
       data: { status: PayrollStatus.APPROVED },
       include: { user: true },
+    });
+
+    await recordAuditLog({
+      req,
+      action: 'APPROVE_PAYROLL',
+      entity: 'Payroll',
+      entityId: id,
+      newData: { status: 'APPROVED', staffName: payroll.user.fullName, netSalary: Number(payroll.netSalary) },
     });
 
     return res.json({
@@ -534,7 +586,7 @@ payrollRouter.patch('/:id/approve', async (req: Request, res: Response) => {
 });
 
 // 5. Disburse Payroll & Automatically Create Payment Voucher in Fund Book (Duyệt Chi Lương & Tự Động Làm Phiếu Chi)
-payrollRouter.post('/:id/disburse', async (req: Request, res: Response) => {
+payrollRouter.post('/:id/disburse', requireRoles('ADMIN', 'ACCOUNTANT'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { paymentMethod = 'CASH', bankAccountInfo, cashierName, note } = req.body;
@@ -615,7 +667,7 @@ payrollRouter.post('/:id/disburse', async (req: Request, res: Response) => {
 });
 
 // 6. Batch Disburse Payrolls for a Month (Chi trả hàng loạt nhiều nhân sự)
-payrollRouter.post('/disburse-batch', async (req: Request, res: Response) => {
+payrollRouter.post('/disburse-batch', requireRoles('ADMIN', 'ACCOUNTANT'), async (req: Request, res: Response) => {
   try {
     const { payrollIds, paymentMethod = 'BANK_TRANSFER', cashierName } = req.body;
 

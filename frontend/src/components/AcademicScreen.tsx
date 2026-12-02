@@ -18,7 +18,17 @@ import {
   Users,
   X,
   Sparkles,
+  MessageCircle,
+  Edit3,
 } from 'lucide-react';
+
+const ENROLLMENT_STATUS_VN: Record<string, string> = {
+  ACTIVE: 'Đang học',
+  COMPLETED: 'Hoàn thành',
+  RESERVED: 'Bảo lưu',
+  WAITING_IN_QUEUE: 'Chờ kích hoạt',
+  DROPPED: 'Thôi học',
+};
 
 export const AcademicScreen: React.FC = () => {
   const [enrollments, setEnrollments] = useState<any[]>([]);
@@ -28,6 +38,32 @@ export const AcademicScreen: React.FC = () => {
   // In-progress Course Modal state
   const [showInProgressModal, setShowInProgressModal] = useState(false);
   const [submittingInProgress, setSubmittingInProgress] = useState(false);
+
+  // Class Management Modal state (Mở lớp mới & Danh sách lớp)
+  const [showClassModal, setShowClassModal] = useState(false);
+  const [creatingClass, setCreatingClass] = useState(false);
+  const [newClassForm, setNewClassForm] = useState({
+    classCode: `LOP-${new Date().getFullYear()}-${Math.floor(10 + Math.random() * 89)}`,
+    branchId: '',
+    courseId: '',
+    mainTeacherId: '',
+    roomName: 'Phòng 101',
+    scheduleDays: '2,4,6',
+    scheduleTime: '17:30 - 19:00',
+    startDate: new Date().toISOString().split('T')[0],
+    maxStudents: 15,
+  });
+
+  // Assessment Modal state (Nhập / sửa điểm buổi 1, 12, 24)
+  const [showAssessModal, setShowAssessModal] = useState(false);
+  const [assessForm, setAssessForm] = useState({
+    testType: 'ENTRY_TEST' as 'ENTRY_TEST' | 'MIDTERM_TEST' | 'FINAL_TEST',
+    sessionNumber: 1,
+    score: 8.5,
+    evaluationDetails: 'Bé nắm chắc kiến thức và tập trung tốt',
+    isPassed: true,
+  });
+  const [savingAssess, setSavingAssess] = useState(false);
   const [branches, setBranches] = useState<any[]>([]);
   const [courses, setCourses] = useState<any[]>([]);
   const [classes, setClasses] = useState<any[]>([]);
@@ -247,6 +283,102 @@ export const AcademicScreen: React.FC = () => {
     } finally {
       setSubmittingInProgress(false);
     }
+  };
+
+  const handleCreateClass = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const bId = newClassForm.branchId || branches[0]?.id;
+    const cId = newClassForm.courseId || courses[0]?.id;
+    const tId = newClassForm.mainTeacherId || teachers[0]?.id;
+    if (!bId || !cId || !tId || !newClassForm.classCode.trim()) {
+      setMessage({ type: 'error', text: 'Vui lòng điền đầy đủ Mã lớp, Cơ sở, Khóa học và Giáo viên chính' });
+      return;
+    }
+    try {
+      setCreatingClass(true);
+      const res = await fetch(`${API_BASE_URL}/api/catalog/classes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...newClassForm, branchId: bId, courseId: cId, mainTeacherId: tId }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setMessage({ type: 'success', text: data.message || `Đã mở lớp ${newClassForm.classCode} thành công!` });
+        setNewClassForm((prev) => ({ ...prev, classCode: `LOP-${new Date().getFullYear()}-${Math.floor(10 + Math.random() * 89)}` }));
+        const cRes = await fetch(`${API_BASE_URL}/api/catalog/classes`).then((r) => r.json());
+        if (cRes.success) setClasses(cRes.data || []);
+      } else {
+        setMessage({ type: 'error', text: data.message || 'Không thể tạo lớp mới' });
+      }
+    } catch (err: any) {
+      setMessage({ type: 'error', text: err.message });
+    } finally {
+      setCreatingClass(false);
+    }
+  };
+
+  const handleSaveAssessment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!enrollmentDetail) return;
+    try {
+      setSavingAssess(true);
+      const tId = enrollmentDetail.assignedTeacherId || enrollmentDetail.currentClass?.mainTeacherId || teachers[0]?.id;
+      const res = await fetch(`${API_BASE_URL}/api/academic/enrollments/${enrollmentDetail.id}/assessments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          teacherId: tId,
+          ...assessForm,
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setMessage({ type: 'success', text: `Đã lưu kết quả khảo thí (${assessForm.score} điểm) thành công!` });
+        setShowAssessModal(false);
+        fetchDetail(enrollmentDetail.id);
+      } else {
+        setMessage({ type: 'error', text: data.message || 'Lỗi lưu điểm khảo thí' });
+      }
+    } catch (err: any) {
+      setMessage({ type: 'error', text: err.message });
+    } finally {
+      setSavingAssess(false);
+    }
+  };
+
+  const handleSendAssessmentZalo = async (test: any, label: string) => {
+    if (!enrollmentDetail?.student?.parentPhone) return;
+    try {
+      const fmtRes = await fetch(`${API_BASE_URL}/api/plugin/zalo/format-message`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'ASSESSMENT',
+          studentName: enrollmentDetail.student.fullName,
+          sessionNumber: test.sessionNumber,
+          score: test.score,
+          teacherComment: test.evaluationDetails || label,
+        }),
+      });
+      const fmtData = await fmtRes.json();
+      const content = fmtData.content || `Kết quả ${label} của bé ${enrollmentDetail.student.fullName}: ${test.score} điểm`;
+      const sendRes = await fetch(`${API_BASE_URL}/api/plugin/zalo/send-personal`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          parentPhone: enrollmentDetail.student.parentPhone,
+          studentName: enrollmentDetail.student.fullName,
+          messageContent: content,
+          messageType: 'ASSESSMENT',
+        }),
+      });
+      const sendData = await sendRes.json();
+      navigator.clipboard?.writeText(content).catch(() => {});
+      if (sendData.success && sendData.zaloChatUrl) {
+        window.open(sendData.zaloChatUrl, '_blank');
+        setMessage({ type: 'success', text: `Đã sao chép kết quả điểm & mở Zalo PH bé ${enrollmentDetail.student.fullName}!` });
+      }
+    } catch {}
   };
 
   const renderInProgressModal = () => (
@@ -660,7 +792,15 @@ export const AcademicScreen: React.FC = () => {
           </h1>
           <p className="text-slate-500 text-xs sm:text-sm mt-1">Phân hệ dành cho Giáo vụ theo dõi lộ trình đào tạo, học bù và tình trạng học viên</p>
         </div>
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setShowClassModal(true)}
+            className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5 shadow-sm cursor-pointer whitespace-nowrap"
+          >
+            <BookOpen className="w-4 h-4" />
+            Quản Lý Lớp Học ({classes.length})
+          </button>
           <button
             type="button"
             onClick={() => setShowInProgressModal(true)}
@@ -677,7 +817,7 @@ export const AcademicScreen: React.FC = () => {
           >
             {enrollments.map((item) => (
               <option key={item.id} value={item.id}>
-                {item.student?.fullName} ({item.course?.courseCode}) - {item.status}
+                {item.student?.fullName} ({item.course?.courseCode}) - {ENROLLMENT_STATUS_VN[item.status] || item.status}
               </option>
             ))}
           </select>
@@ -836,52 +976,62 @@ export const AcademicScreen: React.FC = () => {
           Khảo Thí: Kết Quả 3 Bài Kiểm Tra Bắt Buộc
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {/* Buổi 1 */}
-          <div className="p-4 rounded-xl border border-slate-200 bg-slate-50">
-            <div className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Buổi 1 / Học thử</div>
-            <div className="font-semibold text-slate-800 text-sm">Kiểm Tra Đầu Khoá (Entry Test)</div>
-            {entryTest ? (
-              <div className="mt-2 space-y-1 text-xs">
-                <div className="text-xl font-bold text-blue-600">{entryTest.score} điểm</div>
-                <div className="text-slate-600">{entryTest.evaluationDetails}</div>
-                <div className="text-emerald-600 font-semibold">Đã kiểm tra</div>
-              </div>
-            ) : (
-              <div className="mt-3 text-xs text-slate-400 italic">Chưa có điểm kiểm tra đầu khoá</div>
-            )}
-          </div>
-
-          {/* Buổi 12 */}
-          <div className="p-4 rounded-xl border border-slate-200 bg-slate-50">
-            <div className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Buổi 12</div>
-            <div className="font-semibold text-slate-800 text-sm">Kiểm Tra Giữa Khoá (Midterm)</div>
-            {midTest ? (
-              <div className="mt-2 space-y-1 text-xs">
-                <div className="text-xl font-bold text-blue-600">{midTest.score} điểm</div>
-                <div className="text-slate-600">{midTest.evaluationDetails}</div>
-                <div className="text-emerald-600 font-semibold">Đã kiểm tra</div>
-              </div>
-            ) : (
-              <div className="mt-3 text-xs text-slate-400 italic">Chưa tới buổi 12</div>
-            )}
-          </div>
-
-          {/* Buổi 24 */}
-          <div className="p-4 rounded-xl border border-slate-200 bg-slate-50">
-            <div className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">Buổi 24 (Cuối khoá)</div>
-            <div className="font-semibold text-slate-800 text-sm">Kiểm Tra Cuối Khoá (Final Test)</div>
-            {finalTest ? (
-              <div className="mt-2 space-y-1 text-xs">
-                <div className="text-xl font-bold text-blue-600">{finalTest.score} điểm</div>
-                <div className="text-slate-600">{finalTest.evaluationDetails}</div>
-                <div className={finalTest.isPassed ? 'text-emerald-600 font-bold' : 'text-rose-600 font-bold'}>
-                  {finalTest.isPassed ? '✔ ĐỦ ĐIỀU KIỆN LÊN KHOÁ (PASS)' : '✖ CHƯA ĐẠT (FAIL - Cần phụ đạo)'}
+          {[
+            { key: 'ENTRY_TEST' as const, sessNo: 1, tag: 'Buổi 1 / Học thử', title: 'Kiểm Tra Đầu Khoá (Entry Test)', data: entryTest, emptyText: 'Chưa có điểm kiểm tra đầu khoá' },
+            { key: 'MIDTERM_TEST' as const, sessNo: 12, tag: 'Buổi 12', title: 'Kiểm Tra Giữa Khoá (Midterm)', data: midTest, emptyText: en.attendedSessions >= 12 ? 'Đã đủ buổi — sẵn sàng nhập điểm Giữa khoá' : 'Chưa tới buổi 12' },
+            { key: 'FINAL_TEST' as const, sessNo: en.totalSessions || 24, tag: `Buổi ${en.totalSessions || 24} (Cuối khoá)`, title: 'Kiểm Tra Cuối Khoá (Final Test)', data: finalTest, emptyText: 'Chưa có điểm cuối khoá (Bắt buộc xét PASS để lên khoá)' },
+          ].map((exam) => (
+            <div key={exam.key} className="p-4 rounded-xl border border-slate-200 bg-slate-50 flex flex-col justify-between gap-2">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">{exam.tag}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAssessForm({
+                        testType: exam.key,
+                        sessionNumber: exam.sessNo,
+                        score: exam.data ? Number(exam.data.score) : 8.5,
+                        evaluationDetails: exam.data?.evaluationDetails || 'Bé nắm chắc kiến thức và tập trung tốt',
+                        isPassed: exam.data ? Boolean(exam.data.isPassed) : true,
+                      });
+                      setShowAssessModal(true);
+                    }}
+                    className="text-[11px] font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2 py-0.5 rounded-md flex items-center gap-1 cursor-pointer"
+                  >
+                    <Edit3 className="w-3 h-3" />
+                    {exam.data ? 'Sửa điểm' : 'Nhập điểm'}
+                  </button>
                 </div>
+                <div className="font-semibold text-slate-800 text-sm">{exam.title}</div>
+                {exam.data ? (
+                  <div className="mt-2 space-y-1 text-xs">
+                    <div className="text-xl font-bold text-blue-600">{exam.data.score} điểm</div>
+                    <div className="text-slate-600">{exam.data.evaluationDetails}</div>
+                    {exam.key === 'FINAL_TEST' ? (
+                      <div className={exam.data.isPassed ? 'text-emerald-600 font-bold' : 'text-rose-600 font-bold'}>
+                        {exam.data.isPassed ? '✔ ĐỦ ĐIỀU KIỆN LÊN KHOÁ (PASS)' : '✖ CHƯA ĐẠT (FAIL - Cần phụ đạo)'}
+                      </div>
+                    ) : (
+                      <div className="text-emerald-600 font-semibold">Đã kiểm tra</div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="mt-3 text-xs text-slate-400 italic">{exam.emptyText}</div>
+                )}
               </div>
-            ) : (
-              <div className="mt-3 text-xs text-slate-400 italic">Chưa tới buổi 24 (Bắt buộc xét PASS để lên khoá)</div>
-            )}
-          </div>
+              {exam.data && (
+                <button
+                  type="button"
+                  onClick={() => handleSendAssessmentZalo(exam.data, exam.title)}
+                  className="mt-2 w-full py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  Gửi kết quả qua Zalo PH
+                </button>
+              )}
+            </div>
+          ))}
         </div>
       </div>
 
@@ -974,6 +1124,127 @@ export const AcademicScreen: React.FC = () => {
 
       {/* MODAL KHỞI TẠO KHÓA HỌC DỞ DANG */}
       {showInProgressModal && renderInProgressModal()}
+
+      {/* MODAL QUẢN LÝ LỚP HỌC & MỞ LỚP MỚI */}
+      {showClassModal && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-4xl w-full shadow-2xl border border-slate-200 overflow-hidden my-8">
+            <div className="p-5 bg-indigo-600 text-white flex justify-between items-center">
+              <div>
+                <h3 className="text-base font-bold flex items-center gap-2">
+                  <BookOpen className="w-5 h-5" />
+                  Quản Lý Lớp Học & Mở Lớp Mới (Tự Động Sinh Lịch Học)
+                </h3>
+                <p className="text-xs text-indigo-100 mt-0.5">Hệ thống tự động tạo đúng số buổi học theo cấu hình Khóa học</p>
+              </div>
+              <button type="button" onClick={() => setShowClassModal(false)} className="text-white/80 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-5 space-y-5 max-h-[80vh] overflow-y-auto text-xs">
+              <form onSubmit={handleCreateClass} className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3">
+                <div className="font-bold text-slate-800 uppercase tracking-wider text-[11px]">+ Mở Lớp Học Mới</div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Mã Lớp *</label>
+                    <input type="text" required value={newClassForm.classCode} onChange={(e) => setNewClassForm({ ...newClassForm, classCode: e.target.value })} className="w-full border rounded-lg px-2.5 py-1.5 bg-white" />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Cơ Sở *</label>
+                    <select value={newClassForm.branchId || branches[0]?.id || ''} onChange={(e) => setNewClassForm({ ...newClassForm, branchId: e.target.value })} className="w-full border rounded-lg px-2.5 py-1.5 bg-white">
+                      {branches.map((b) => <option key={b.id} value={b.id}>{b.name} ({b.code})</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Khóa Học *</label>
+                    <select value={newClassForm.courseId || courses[0]?.id || ''} onChange={(e) => setNewClassForm({ ...newClassForm, courseId: e.target.value })} className="w-full border rounded-lg px-2.5 py-1.5 bg-white">
+                      {courses.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.totalSessions} buổi)</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Giáo Viên Chính *</label>
+                    <select value={newClassForm.mainTeacherId || teachers[0]?.id || ''} onChange={(e) => setNewClassForm({ ...newClassForm, mainTeacherId: e.target.value })} className="w-full border rounded-lg px-2.5 py-1.5 bg-white">
+                      {teachers.map((t) => <option key={t.id} value={t.id}>{t.fullName}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Phòng & Lịch Học</label>
+                    <input type="text" value={newClassForm.roomName} onChange={(e) => setNewClassForm({ ...newClassForm, roomName: e.target.value })} placeholder="VD: Phòng 101" className="w-full border rounded-lg px-2.5 py-1.5 bg-white" />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Ngày Khai Giảng</label>
+                    <input type="date" value={newClassForm.startDate} onChange={(e) => setNewClassForm({ ...newClassForm, startDate: e.target.value })} className="w-full border rounded-lg px-2.5 py-1.5 bg-white" />
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <button type="submit" disabled={creatingClass} className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer disabled:opacity-50">
+                    {creatingClass ? 'Đang tạo...' : '+ Tạo Lớp & Sinh Buổi Học'}
+                  </button>
+                </div>
+              </form>
+
+              <div>
+                <div className="font-bold text-slate-700 mb-2">Danh Sách Lớp Hiện Có ({classes.length})</div>
+                <div className="border rounded-xl overflow-hidden">
+                  <table className="w-full text-left">
+                    <thead className="bg-slate-100 text-slate-600 font-bold uppercase text-[11px]">
+                      <tr>
+                        <th className="p-2.5">Mã Lớp</th>
+                        <th className="p-2.5">Khóa Học</th>
+                        <th className="p-2.5">Giáo Viên</th>
+                        <th className="p-2.5">Phòng / Giờ</th>
+                        <th className="p-2.5 text-center">Sĩ Số / Buổi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {classes.map((cls) => (
+                        <tr key={cls.id} className="hover:bg-slate-50">
+                          <td className="p-2.5 font-mono font-bold text-indigo-700">{cls.classCode}</td>
+                          <td className="p-2.5 font-medium text-slate-800">{cls.course?.name}</td>
+                          <td className="p-2.5 text-slate-600">{cls.mainTeacher?.fullName || 'Chưa phân công'}</td>
+                          <td className="p-2.5 text-slate-500">{cls.roomName} • {cls.scheduleTime}</td>
+                          <td className="p-2.5 text-center font-semibold text-slate-700">
+                            {cls._count?.enrollments || 0}/{cls.maxStudents} HV • {cls._count?.sessions || 0} buổi
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL NHẬP / SỬA ĐIỂM KHẢO THÍ */}
+      {showAssessModal && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-4">
+            <h3 className="text-base font-bold text-slate-800">Nhập Kết Quả Khảo Thí ({assessForm.testType === 'ENTRY_TEST' ? 'Buổi 1' : assessForm.testType === 'MIDTERM_TEST' ? 'Buổi 12' : 'Cuối khoá'})</h3>
+            <form onSubmit={handleSaveAssessment} className="space-y-3 text-sm">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Điểm số (0 - 10)</label>
+                <input type="number" step="0.1" min="0" max="10" required value={assessForm.score} onChange={(e) => setAssessForm({ ...assessForm, score: Number(e.target.value) })} className="w-full border rounded-lg px-3 py-2" />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Nhận xét đánh giá</label>
+                <textarea rows={3} value={assessForm.evaluationDetails} onChange={(e) => setAssessForm({ ...assessForm, evaluationDetails: e.target.value })} className="w-full border rounded-lg px-3 py-2" />
+              </div>
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                <input type="checkbox" checked={assessForm.isPassed} onChange={(e) => setAssessForm({ ...assessForm, isPassed: e.target.checked })} />
+                Đạt yêu cầu (PASS — kích hoạt đủ điều kiện lên khóa tiếp theo nếu là Final Test)
+              </label>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setShowAssessModal(false)} className="px-4 py-2 border rounded-lg text-xs font-semibold text-slate-600">Hủy</button>
+                <button type="submit" disabled={savingAssess} className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-xs font-bold hover:bg-indigo-700">
+                  {savingAssess ? 'Đang lưu...' : 'Lưu Kết Quả Khảo Thí'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
