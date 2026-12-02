@@ -1,23 +1,29 @@
 version: '3.8'
 
 services:
-  # 1. Database PostgreSQL
+  # 1. Database PostgreSQL (Chỉ nghe nội bộ Docker & 127.0.0.1, không lộ ra Internet)
   postgres:
     image: postgres:16-alpine
     container_name: ems_postgres
     restart: always
     environment:
+      TZ: Asia/Ho_Chi_Minh
       POSTGRES_USER: ${POSTGRES_USER:-ems_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ems_password}
       POSTGRES_DB: ${POSTGRES_DB:-ems_db}
     ports:
-      - '${DATABASE_PORT:-5432}:5432'
+      - '127.0.0.1:${DATABASE_PORT:-5432}:5432'
     volumes:
       - ems_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-ems_user} -d ${POSTGRES_DB:-ems_db}']
+      interval: 5s
+      timeout: 5s
+      retries: 10
     networks:
       - ems_network
 
-  # 2. Backend API Node.js + Express
+  # 2. Backend API Node.js + Express (Nghe 127.0.0.1:8000 phía sau Nginx)
   backend:
     build:
       context: ./backend
@@ -25,23 +31,26 @@ services:
     container_name: ems_backend
     restart: always
     environment:
+      TZ: Asia/Ho_Chi_Minh
       PORT: 8000
       DATABASE_URL: ${DATABASE_URL:-postgresql://ems_user:ems_password@postgres:5432/ems_db?schema=public}
       JWT_SECRET: ${JWT_SECRET:-ems_jwt_super_secret_key_change_me_2026}
       VIETQR_BANK_ID: ${VIETQR_BANK_ID:-970422}
+      VIETQR_BANK_NAME: ${VIETQR_BANK_NAME:-MB Bank}
       VIETQR_ACCOUNT_NO: ${VIETQR_ACCOUNT_NO:-123456789}
       VIETQR_ACCOUNT_NAME: ${VIETQR_ACCOUNT_NAME:-TRUNG TAM TOAN TRI TUE SBR}
       NODE_ENV: production
     ports:
-      - '8000:8000'
+      - '127.0.0.1:8000:8000'
     volumes:
       - ems_uploads:/app/uploads
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
     networks:
       - ems_network
 
-  # 3. Frontend Web Client (React + Nginx)
+  # 3. Frontend Web Client (React + Nginx, nghe 127.0.0.1:3000 phía sau Nginx chính)
   frontend:
     build:
       context: ./frontend
@@ -51,7 +60,7 @@ services:
     container_name: ems_frontend
     restart: always
     ports:
-      - '3000:80'
+      - '127.0.0.1:3000:80'
     depends_on:
       - backend
     networks:

@@ -1,0 +1,5 @@
+# Ensure Linux shell scripts always keep LF line endings (prevents ^M error on VPS)
+*.sh text eol=lf
+*.conf text eol=lf
+*.example text eol=lf
+*.bat text eol=crlf
