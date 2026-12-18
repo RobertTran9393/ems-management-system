@@ -35,7 +35,14 @@ echo.
 ssh -t -p %VPS_PORT% %VPS_USER%@%VPS_IP% "curl -fsSL https://raw.githubusercontent.com/RobertTran9393/ems-management-system/main/scripts/vps-setup-multiapp.sh -o /tmp/vps-setup-multiapp.sh && sed -i 's/\r$//' /tmp/vps-setup-multiapp.sh && sudo bash /tmp/vps-setup-multiapp.sh"
 
 echo.
-echo ========================================================================
-echo  Hoan tat phien lam viec. Tu nay khi vao VPS chi can go: vps-manager
-echo ========================================================================
+if %ERRORLEVEL% NEQ 0 (
+    echo ========================================================================
+    echo  [LOI] Qua trinh cai dat dung giua chung (ma loi: %ERRORLEVEL%).
+    echo  Hay chup anh dong bao loi mau do phia tren de kiem tra!
+    echo ========================================================================
+) else (
+    echo ========================================================================
+    echo  Hoan tat phien lam viec. Tu nay khi vao VPS chi can go: vps-manager
+    echo ========================================================================
+)
 pause

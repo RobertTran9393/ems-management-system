@@ -64,7 +64,8 @@ if [ "$(swapon --show | wc -l)" -eq 0 ] && [ ! -f /swapfile ]; then
   grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
   log_ok "Đã tạo 4GB SWAP bảo vệ tràn RAM khi build đồng thời nhiều ứng dụng."
 else
-  log_ok "Đã có sẵn SWAP ($(swapon --show --noheadings | awk '{print $3}' | head -n1))."
+  SWAP_SIZE=$(swapon --show --noheadings | awk 'NR==1{print $3}')
+  log_ok "Đã có sẵn SWAP (${SWAP_SIZE:-OK})."
 fi
 
 cat <<'EOF' > /etc/sysctl.d/99-vps-multiapp.conf
@@ -135,19 +136,17 @@ log_ok "UFW & Fail2ban đang bảo vệ máy chủ (tự khóa IP dò sai mật 
 # BƯỚC 5: TỐI ƯU NGINX REVERSE PROXY ĐA ỨNG DỤNG
 # ==============================================================================
 log_step 5 "Cấu hình Nginx Reverse Proxy dùng chung cho nhiều tên miền / ứng dụng..."
-cat <<'EOF' > /etc/nginx/conf.d/00-multiapp-tuning.conf
-# Tối ưu cho nhiều ứng dụng chạy đồng thời trên VPS 4 Core
-server_names_hash_bucket_size 128;
-client_max_body_size 30M;
-keepalive_timeout 65;
-types_hash_max_size 2048;
-server_tokens off;
-EOF
+{
+  echo "# Tối ưu cho nhiều ứng dụng chạy đồng thời trên VPS 4 Core"
+  grep -Eq '^[[:space:]]*server_names_hash_bucket_size[[:space:]]' /etc/nginx/nginx.conf || echo "server_names_hash_bucket_size 128;"
+  grep -Eq '^[[:space:]]*client_max_body_size[[:space:]]' /etc/nginx/nginx.conf || echo "client_max_body_size 30M;"
+  grep -Eq '^[[:space:]]*server_tokens[[:space:]]' /etc/nginx/nginx.conf || echo "server_tokens off;"
+} > /etc/nginx/conf.d/00-multiapp-tuning.conf
 
 rm -f /etc/nginx/sites-enabled/default
 nginx -t
 systemctl enable nginx >/dev/null 2>&1 || true
-systemctl reload nginx
+systemctl restart nginx
 log_ok "Nginx đa tên miền đã sẵn sàng (tắt lộ phiên bản, hỗ trợ upload 30MB)."
 
 # ==============================================================================
