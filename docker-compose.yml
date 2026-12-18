@@ -41,7 +41,7 @@ services:
       VIETQR_ACCOUNT_NAME: ${VIETQR_ACCOUNT_NAME:-TRUNG TAM TOAN TRI TUE SBR}
       NODE_ENV: production
     ports:
-      - '127.0.0.1:8000:8000'
+      - '127.0.0.1:${BACKEND_PORT:-8000}:8000'
     volumes:
       - ems_uploads:/app/uploads
     depends_on:
@@ -60,7 +60,7 @@ services:
     container_name: ems_frontend
     restart: always
     ports:
-      - '127.0.0.1:3000:80'
+      - '127.0.0.1:${FRONTEND_PORT:-3000}:80'
     depends_on:
       - backend
     networks:

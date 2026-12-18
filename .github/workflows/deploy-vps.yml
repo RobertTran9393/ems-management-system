@@ -1,0 +1,81 @@
+name: Auto Deploy EMS to VPS
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '*.md'
+      - '*.docx'
+      - 'deploy-*.bat'
+      - 'setup-*.bat'
+  workflow_dispatch:
+
+jobs:
+  # Bước 1: Kiểm tra biên dịch trước — chỉ đẩy lên VPS khi code hoàn toàn không lỗi
+  verify-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Verify Backend TypeScript build
+        working-directory: backend
+        run: |
+          npm ci
+          npx prisma generate
+          npm run build
+
+      - name: Verify Frontend Vite build
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+  # Bước 2: Tự động SSH vào VPS chạy scripts/update.sh (An toàn không mất dữ liệu)
+  deploy-to-vps:
+    needs: verify-build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check if VPS secrets are configured
+        id: check_secrets
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          if [ -z "$VPS_HOST" ] || [ -z "$VPS_SSH_KEY" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "⚠️ Chưa thiết lập VPS_HOST / VPS_SSH_KEY trong GitHub Secrets -> Bỏ qua bước deploy tự động."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Deploy latest code to VPS over SSH
+        if: steps.check_secrets.outputs.configured == 'true'
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER || 'root' }}
+          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" | tr -d '\r' > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$VPS_PORT" -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          ssh -i ~/.ssh/deploy_key -p "$VPS_PORT" -o StrictHostKeyChecking=no "${VPS_USER}@${VPS_HOST}" '
+            set -e
+            if [ -f /srv/apps/ems/scripts/update.sh ]; then
+              bash /srv/apps/ems/scripts/update.sh
+            elif [ -f /opt/ems-management-system/scripts/update.sh ]; then
+              bash /opt/ems-management-system/scripts/update.sh
+            else
+              echo "❌ Không tìm thấy thư mục EMS trên VPS (/srv/apps/ems). Hãy cài bằng vps-manager trước!"
+              exit 1
+            fi
+          '
