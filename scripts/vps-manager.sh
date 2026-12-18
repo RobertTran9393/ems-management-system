@@ -421,8 +421,9 @@ show_github_autodeploy_info() {
 ems_maintenance() {
   echo -e "\n${CYAN}${BOLD}=== BẢO TRÌ ỨNG DỤNG EMS ===${NC}"
   echo "  1. Sao lưu Cơ Sở Dữ Liệu EMS ngay lập tức"
-  echo "  2. Đặt lại mật khẩu Admin (admin@sbr.edu.vn) về 123456"
+  echo "  2. Đặt lại mật khẩu Admin về 123456"
   echo "  3. Xem tệp cấu hình .env của EMS"
+  echo "  4. Làm trắng toàn bộ Database để sử dụng CHÍNH THỨC (xóa sạch dữ liệu mẫu)"
   echo "  0. Quay lại"
   read -rp "Chọn: " sub
   case "$sub" in
@@ -445,6 +446,9 @@ ems_maintenance() {
       ;;
     3)
       [ -f "${EMS_DIR}/.env" ] && cat "${EMS_DIR}/.env" || echo -e "${RED}Chưa có .env${NC}"
+      ;;
+    4)
+      [ -f "${EMS_DIR}/scripts/reset-production-db.sh" ] && bash "${EMS_DIR}/scripts/reset-production-db.sh" || echo -e "${RED}Chưa có reset-production-db.sh — hãy chọn phím 4 ở Menu Chính để cập nhật EMS trước!${NC}"
       ;;
   esac
   pause
