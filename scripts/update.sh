@@ -22,8 +22,15 @@ docker compose build
 docker compose up -d
 
 echo "🗄️ [3/5] Chờ Backend sẵn sàng & tự động cập nhật Schema PostgreSQL..."
-sleep 3
+sleep 4
 docker compose exec -T backend npx prisma db push
+
+# Nếu database chưa có tài khoản nào (lần cài đầu), tự động nạp dữ liệu khởi tạo an toàn
+USER_COUNT=$(docker compose exec -T backend node -e "const {PrismaClient}=require('@prisma/client'); const p=new PrismaClient(); p.user.count().then(c=>{console.log(c); process.exit(0);}).catch(()=>process.exit(1));" 2>/dev/null | tr -d '[:space:]' || echo "1")
+if [ "$USER_COUNT" = "0" ]; then
+  echo "🌱 Phát hiện Database trống -> Đang nạp tài khoản quản trị ban đầu (Seed)..."
+  docker compose exec -T backend npm run prisma:seed
+fi
 
 echo "🧹 [4/5] Dọn dẹp các Docker image cũ để tiết kiệm ổ cứng SSD..."
 docker image prune -f >/dev/null 2>&1 || true
