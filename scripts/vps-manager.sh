@@ -47,7 +47,7 @@ install_ems_app() {
   default_db_port=$(find_free_port 5433)
 
   read -rp "1. Nhập TÊN MIỀN cho EMS (VD: ems.tenmien.vn) [Bỏ trống nếu chạy qua IP ${PUBLIC_IP}]: " domain
-  domain=$(echo "${domain:-}" | tr -d '[:space:]' | sed 's|^https\?://||' | sed 's|/$||')
+  domain=$(echo "${domain:-}" | sed 's|^https\?://||' | sed 's|/.*||' | tr -cd 'a-zA-Z0-9.-' | tr '[:upper:]' '[:lower:]')
 
   local ssl_email="" access_url=""
   if [ -n "$domain" ]; then
@@ -367,17 +367,17 @@ update_an_app() {
 setup_ssl_domain() {
   echo -e "\n${CYAN}${BOLD}=== CẤP / BẬT HTTPS (SSL MIỄN PHÍ LET'S ENCRYPT) ===${NC}"
   read -rp "Nhập tên miền cần bật HTTPS (VD: ems.tenmien.vn): " d
-  d=$(echo "${d:-}" | tr -d '[:space:]' | sed 's|^https\?://||' | sed 's|/$||')
+  d=$(echo "${d:-}" | sed 's|^https\?://||' | sed 's|/.*||' | tr -cd 'a-zA-Z0-9.-' | tr '[:upper:]' '[:lower:]')
   if [ -z "$d" ]; then pause; return; fi
   read -rp "Email thông báo SSL [admin@${d}]: " em
-  em="${em:-admin@${d}}"
+  em=$(echo "${em:-admin@${d}}" | tr -cd 'a-zA-Z0-9._@+-')
 
-  # Nếu đang là EMS và chưa gắn server_name thì cập nhật luôn
-  if [ -f /etc/nginx/sites-available/ems.conf ] && grep -q "server_name _;" /etc/nginx/sites-available/ems.conf; then
+  # Nếu là tên miền EMS, luôn cho phép cập nhật server_name sạch (kể cả khi đổi tên miền)
+  if [ -f /etc/nginx/sites-available/ems.conf ]; then
     read -rp "Tên miền này có phải dành cho ứng dụng EMS không? [Y/n]: " is_ems
     is_ems="${is_ems:-Y}"
     if [[ "$is_ems" =~ ^[Yy]$ ]]; then
-      sed -i "s/server_name _;/server_name ${d};/" /etc/nginx/sites-available/ems.conf
+      sed -i -E "s/server_name[[:space:]]+[^;]+;/server_name ${d};/" /etc/nginx/sites-available/ems.conf
       nginx -t && systemctl reload nginx
     fi
   fi
