@@ -47,8 +47,10 @@ import {
   Key,
   History,
   ClipboardList,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { useBranding, ALL_MODULE_KEYS, DEFAULT_MODULE_NAMES } from '../context/BrandingContext';
+import { ExcelOpeningImportPanel } from './ExcelOpeningImportPanel';
 
 const SYSTEM_ROLES_INFO: Record<string, { label: string; desc: string; badgeColor: string }> = {
   ADMIN: {
@@ -198,7 +200,7 @@ export function AdminScreen() {
   } = useBranding();
 
   const [activeSubTab, setActiveSubTab] = useState<
-    'OVERVIEW' | 'USERS' | 'BRANCHES' | 'COURSES' | 'PRODUCTS' | 'CONFIGS' | 'BRANDING' | 'PERMISSIONS' | 'AUDIT'
+    'OVERVIEW' | 'USERS' | 'BRANCHES' | 'COURSES' | 'PRODUCTS' | 'CONFIGS' | 'BRANDING' | 'PERMISSIONS' | 'AUDIT' | 'IMPORT_EXCEL'
   >('OVERVIEW');
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [loadingAudit, setLoadingAudit] = useState(false);
@@ -1173,6 +1175,18 @@ export function AdminScreen() {
         </button>
 
         <button
+          onClick={() => setActiveSubTab('IMPORT_EXCEL')}
+          className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
+            activeSubTab === 'IMPORT_EXCEL'
+              ? 'bg-emerald-600 text-white shadow'
+              : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200'
+          }`}
+        >
+          <FileSpreadsheet className="w-3.5 h-3.5" />
+          <span>Nhập Đầu Kỳ (Excel)</span>
+        </button>
+
+        <button
           onClick={() => {
             setActiveSubTab('AUDIT');
             fetchAuditLogs();
@@ -1187,6 +1201,16 @@ export function AdminScreen() {
           <span>Nhật Ký Hệ Thống (Audit Log)</span>
         </button>
       </div>
+
+      {/* Subtab Import Excel Đầu Kỳ */}
+      {activeSubTab === 'IMPORT_EXCEL' && (
+        <ExcelOpeningImportPanel
+          branches={branches}
+          onImportSuccess={() => {
+            fetchData();
+          }}
+        />
+      )}
 
       {/* Subtab Audit Logs */}
       {activeSubTab === 'AUDIT' && (

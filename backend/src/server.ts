@@ -3,6 +3,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import path from 'path';
 import { coreRouter } from './modules/core/core.router';
+import { openingImportRouter } from './modules/core/opening-import.router';
 import { crmRouter } from './modules/crm/crm.router';
 import { catalogRouter } from './modules/catalog/catalog.router';
 import { inventoryRouter } from './modules/inventory/inventory.router';
@@ -107,6 +108,7 @@ app.get('/health', (req, res) => {
 });
 
 // Register Modules
+app.use('/api/core/opening-import', openingImportRouter);
 app.use('/api/core', coreRouter);
 app.use('/api/crm', crmRouter);
 app.use('/api/catalog', catalogRouter);

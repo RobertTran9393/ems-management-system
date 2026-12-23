@@ -134,8 +134,32 @@ model Branch {
   stocks           BranchStock[]
   orders           Order[]
   fundTransactions FundTransaction[]
+  partners         Partner[]
 
   @@map("branches")
+}
+
+model Partner {
+  id             String   @id @default(uuid())
+  code           String   @unique
+  name           String
+  group          String   @default("Khác")
+  branchId       String   @map("branch_id")
+  branch         Branch   @relation(fields: [branchId], references: [id])
+  contactPerson  String?  @map("contact_person")
+  phone          String?
+  email          String?
+  taxCode        String?  @map("tax_code")
+  address        String?
+  bankAccount    String?  @map("bank_account")
+  openingPayable Decimal  @default(0) @map("opening_payable") @db.Decimal(12, 2)
+  status         String   @default("ACTIVE")
+  notes          String?
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@index([branchId, status])
+  @@map("partners")
 }
 
 model User {
@@ -466,6 +490,9 @@ model Student {
   parentName     String         @map("parent_name")
   parentPhone    String         @map("parent_phone")
   zaloUid        String?        @map("zalo_uid")
+  partnerCode    String?        @map("partner_code")
+  openingDebt    Decimal        @default(0) @map("opening_debt") @db.Decimal(12, 2)
+  notes          String?
   status         String         @default("ACTIVE")
   createdAt      DateTime       @default(now()) @map("created_at")
 
